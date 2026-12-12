@@ -1,0 +1,92 @@
+## Interface: 120105, 120200, 120107, 120100, 120007, 120005, 120001
+## Title: Nem: DPS Alerts
+## Notes: High-visibility rotational alerts, short cooldown readiness, safe resource caps, and voice cues for all 27 DPS specializations. Type /nda to open options.
+## IconTexture: Interface\AddOns\NemDpsAlerts\Media\logo
+## Author: Nemreaper
+## Version: 12.1.11
+## SavedVariables: NemDPSAlertsSV, NemDiagnosticsDB
+## X-License: MIT
+
+Libs\LibStub\LibStub.lua
+Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
+Libs\LibSharedMedia-3.0\LibSharedMedia-3.0.lua
+Libs\LibSerialize\LibSerialize.lua
+Libs\LibDeflate\LibDeflate.lua
+
+# Localization System
+Locales\Locale.lua
+Locales\enUS.lua
+Locales\deDE.lua
+Locales\esES.lua
+Locales\esMX.lua
+Locales\frFR.lua
+Locales\itIT.lua
+Locales\koKR.lua
+Locales\ptBR.lua
+Locales\ruRU.lua
+Locales\zhCN.lua
+Locales\zhTW.lua
+
+# Drop-in UI Framework
+NemFramework.lua
+NemDiagnostics.lua
+NemDPSDiagnostics.lua
+NemVoiceDurations.lua
+
+# Core Engine & Settings
+NemDPSAlerts.lua
+NemRotationEngine.lua
+
+# 27 DPS Specialization Modules
+# Death Knight
+Specs\DeathKnightFrost.lua
+Specs\DeathKnightUnholy.lua
+
+# Demon Hunter
+Specs\DemonHunterHavoc.lua
+Specs\DemonHunterDevourer.lua
+
+# Druid
+Specs\DruidBalance.lua
+Specs\DruidFeral.lua
+
+# Evoker
+Specs\EvokerDevastation.lua
+Specs\EvokerAugmentation.lua
+
+# Hunter
+Specs\HunterBeastMastery.lua
+Specs\HunterMarksmanship.lua
+Specs\HunterSurvival.lua
+
+# Mage
+Specs\MageArcane.lua
+Specs\MageFire.lua
+Specs\MageFrost.lua
+
+# Monk
+Specs\MonkWindwalker.lua
+
+# Paladin
+Specs\PaladinRetribution.lua
+
+# Priest
+Specs\PriestShadow.lua
+
+# Rogue
+Specs\RogueAssassination.lua
+Specs\RogueOutlaw.lua
+Specs\RogueSubtlety.lua
+
+# Shaman
+Specs\ShamanElemental.lua
+Specs\ShamanEnhancement.lua
+
+# Warlock
+Specs\WarlockAffliction.lua
+Specs\WarlockDemonology.lua
+Specs\WarlockDestruction.lua
+
+# Warrior
+Specs\WarriorArms.lua
+Specs\WarriorFury.lua

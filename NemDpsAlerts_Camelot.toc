@@ -1,0 +1,50 @@
+## Interface: 16001
+## AllowLoadGameType: camelot
+## ExcludeLoadGameType: standard, classic
+## Title: Nem: DPS Alerts
+## Notes: High-visibility rotational alerts, short cooldown readiness, safe resource caps, and voice cues for all 27 DPS specializations. Type /nda to open options.
+## IconTexture: Interface\AddOns\NemDpsAlerts\Media\logo
+## Author: Nemreaper
+## Version: 12.1.11
+## SavedVariables: NemDPSAlertsSV, NemDiagnosticsDB
+## X-License: MIT
+
+Libs\LibStub\LibStub.lua
+Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
+Libs\LibSharedMedia-3.0\LibSharedMedia-3.0.lua
+Libs\LibSerialize\LibSerialize.lua
+Libs\LibDeflate\LibDeflate.lua
+
+Locales\Locale.lua
+Locales\enUS.lua
+Locales\deDE.lua
+Locales\esES.lua
+Locales\esMX.lua
+Locales\frFR.lua
+Locales\itIT.lua
+Locales\koKR.lua
+Locales\ptBR.lua
+Locales\ruRU.lua
+Locales\zhCN.lua
+Locales\zhTW.lua
+
+NemFramework.lua
+NemDiagnostics.lua
+NemDPSDiagnostics.lua
+NemVoiceDurations.lua
+
+NemDPSAlerts.lua
+NemRotationEngine.lua
+
+Forever\ForeverGate.lua
+Forever\ForeverDPS.lua
+Forever\ForeverVoices.lua
+Forever\Specs\Druid.lua
+Forever\Specs\Hunter.lua
+Forever\Specs\Mage.lua
+Forever\Specs\Paladin.lua
+Forever\Specs\Priest.lua
+Forever\Specs\Rogue.lua
+Forever\Specs\Shaman.lua
+Forever\Specs\Warlock.lua
+Forever\Specs\Warrior.lua
