@@ -14,7 +14,7 @@ _G.NemDPSAlerts = NemDPSAlerts
 local NDA = NemDPSAlerts
 ns.NDA = NDA
 
-NDA.VERSION = "v12.1.11"
+NDA.VERSION = "v12.1.12"
 NDA.ADDON_NAME = ADDON_NAME
 
 local NDA_ROOT = "Interface\\AddOns\\" .. tostring(ADDON_NAME or "NemDPSAlerts") .. "\\"
@@ -3691,13 +3691,13 @@ local function WriteDiagnosticSnapshot(diag)
         if tracker and type(tracker.readyAt) == "number" then
             readyIn = tracker.readyAt == 0 and "0" or string.format("%.1f", math.max(0, tracker.readyAt - now))
         end
-        diag:Log("snap", "%s shown=%s active=%s available=%s known=%s armed=%s readyIn=%s duration=%s mode=%s charges=%s/%s",
+        diag:Log("snap", "%s shown=%s active=%s available=%s known=%s ready=%s readyIn=%s duration=%s mode=%s charges=%s/%s",
             alert.key,
             tostring(row and row:IsShown() or false),
             tostring(alertWasActive[alert.key] or false),
             tostring(availability[alert.key]),
             tostring(tracker and tracker.known or false),
-            tostring(tracker and tracker.armedByCast or false),
+            tostring(tracker and tracker.ready),
             readyIn,
             tostring(tracker and tracker.duration or "-"),
             tostring(tracker and tracker.mode or "-"),

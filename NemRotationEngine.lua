@@ -277,18 +277,29 @@ function CT:Reschedule(set)
 end
 
 function CT:CreateSet(alerts)
-    local set = { trackers = {}, castMap = {} }
+    local set = { trackers = {}, castMap = {}, castTrackers = {} }
     for _, alert in ipairs(alerts) do
         if alert.type == "cooldown" or alert.type == "charge-cap" then
+            local castIDs = alert.castSpellIDs or alert.spellIDs
             local tracker = {
                 key = alert.key, mode = alert.type == "charge-cap" and "charge-cap" or "spell-ready",
-                spellIDs = alert.spellIDs, baseDuration = alert.cooldown or alert.recharge,
+                spellIDs = alert.spellIDs, castSpellIDs = castIDs, baseDuration = alert.cooldown or alert.recharge,
                 chargePhaseSpellIDs = alert.chargePhaseSpellIDs,
                 readyAt = 0, available = false, known = false, set = set,
             }
             set.trackers[alert.key] = tracker
-            for _, spellID in ipairs(alert.castSpellIDs or alert.spellIDs) do
-                set.castMap[spellID] = tracker
+            local seenCast = {}
+            for _, spellID in ipairs(castIDs) do
+                if not seenCast[spellID] then
+                    seenCast[spellID] = true
+                    if set.castMap[spellID] == nil then set.castMap[spellID] = tracker end
+                    local list = set.castTrackers[spellID]
+                    if not list then
+                        list = {}
+                        set.castTrackers[spellID] = list
+                    end
+                    list[#list + 1] = tracker
+                end
             end
         end
     end
@@ -513,9 +524,23 @@ local function CooldownScope(tracker, spellID, baseSpellID, category, recovery)
     for _, id in ipairs(tracker.chargePhaseSpellIDs or {}) do
         if id == spell or id == base then return true, true end
     end
+    for _, id in ipairs(tracker.castSpellIDs or {}) do
+        if id == spell or id == base then return true, false end
+    end
     if not (spellKnown and baseKnown and categoryKnown and recoveryKnown)
         or (cat and cat ~= 0) or (rec and rec ~= 0) then return true, false end
     return false, false
+end
+
+local function CastMapsToTracker(set, castID, tracker)
+    local list = set.castTrackers and set.castTrackers[castID]
+    if list then
+        for _, mapped in ipairs(list) do
+            if mapped == tracker then return true end
+        end
+        return false
+    end
+    return set.castMap and set.castMap[castID] == tracker
 end
 
 -- A caught callback is not an observation. Retire only the source channel it
@@ -535,7 +560,7 @@ function CT:InvalidateEvent(set, event, arg1, arg2, arg3, ...)
         elseif event == "SPELL_UPDATE_CHARGES" then
             affected = tracker.mode == "charge-cap"
         elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
-            affected = castID == nil or set.castMap[castID] == tracker
+            affected = castID == nil or CastMapsToTracker(set, castID, tracker)
         elseif event == "PLAYER_DEAD" or event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST"
             or event == "PLAYER_REGEN_ENABLED" or event == "TRAIT_CONFIG_UPDATED"
             or event == "PLAYER_TALENT_UPDATE" or event == "SPELLS_CHANGED" then
@@ -847,9 +872,13 @@ function NDA:RegisterRotationSpec(specKey, config)
                 CT:InvalidateSet(self.trackers, "restricted player cast ID")
                 return
             end
-            local ok, tracker = pcall(function() return self.trackers.castMap[arg3] end)
+            local ok, trackers = pcall(function() return self.trackers.castTrackers and self.trackers.castTrackers[arg3] end)
             if not ok then return end
-            if tracker then CT:Arm(tracker, arg3) end
+            if trackers then
+                for _, tracker in ipairs(trackers) do
+                    CT:Arm(tracker, arg3)
+                end
+            end
         elseif event == "PLAYER_DEAD" then
             CT:DeactivateSet(self.trackers)
             CT:InvalidateSet(self.trackers)

@@ -13,8 +13,9 @@ NDA.Forever.RegisterClass({ class = "ROGUE", soundPrefix = "Rogue", modules = {
             textSpellFallback = "GHOSTLY STRIKE", type = "cooldown", spellIDs = { 14278 }, cooldown = 20,
             soundFile = "rogue_ghostly_strike.ogg", defaultColor = { r = 0.169, g = 0.847, b = 0.784 }, yOffset = 0,
             priority = NDA.VOICE_PRIO_HIGH, rank = 2, requires = { node = 105754, entry = 130483 } },
+        -- Preparation (14185) resets Shank's cooldown.
         { key = "shank", label = "%s", spellFallback = "Shank", text = "%s READY", textSpellFallback = "SHANK",
-            type = "cooldown", spellIDs = { 1329283, 1329549 }, castSpellIDs = { 1329283, 1329549 }, cooldown = 10,
+            type = "cooldown", spellIDs = { 1329283, 1329549 }, castSpellIDs = { 1329283, 1329549, 14185 }, cooldown = 10,
             soundFile = "rogue_shank.ogg", defaultColor = { r = 1.000, g = 0.957, b = 0.408 }, yOffset = -25,
             priority = NDA.VOICE_PRIO_NORMAL, rank = 3, baseline = true },
         { key = "comboPointCap", label = "Combo Points", cue = "Spend Combo Points", text = "SPEND COMBO POINTS",

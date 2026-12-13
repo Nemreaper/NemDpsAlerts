@@ -2,7 +2,7 @@
 
 High-visibility rotational alerts, short cooldown readiness, safe resource caps, and voice cues for all 27 DPS specializations. Type /nda to open options.
 
-Latest release: **`v12.1.11`**
+Latest release: **`v12.1.12`**
 
 ## Supported Game Versions
 

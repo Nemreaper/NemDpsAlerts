@@ -2,6 +2,19 @@
 
 ---
 
+## v12.1.12 — December 13, 2026
+
+### WoW Forever — Shared Cooldowns & Reset Handling
+
+- **Shared cast fan-out in the rotation engine.** Multiple alerts sharing a cooldown category now all update together when any shared spell is cast or emits a scoped cooldown update.
+- **Hunter (WoW Forever):** Linked `Strider Kick` (`1317257`), `Aimed Shot`, and `Multi-Shot` (`2643`) so casting any of the three refreshes both the Aimed Shot and Strider Kick alerts together.
+- **Rogue (WoW Forever):** Casting `Preparation` (`14185`) now immediately re-checks `Shank`'s cooldown so the alert updates right away when Preparation resets it.
+- **Mage & Paladin (WoW Forever):** Linked `Ice Lance` to `Fire Blast` and `Hammer of the Righteous` to `Holy Strike` so casting the shared-category spell updates the tracked alert immediately.
+
+### Diagnostics & Tooling
+
+- **Diagnostic snapshot readiness field.** Replaced the stale `armed` field in `/nemd` snapshots with the tracker's live `ready` state.
+
 ## v12.1.11 — December 5, 2026
 
 ### Patch 12.2 PTR Compatibility
