@@ -14,7 +14,7 @@ _G.NemDPSAlerts = NemDPSAlerts
 local NDA = NemDPSAlerts
 ns.NDA = NDA
 
-NDA.VERSION = "v12.1.12"
+NDA.VERSION = "v12.1.13"
 NDA.ADDON_NAME = ADDON_NAME
 
 local NDA_ROOT = "Interface\\AddOns\\" .. tostring(ADDON_NAME or "NemDPSAlerts") .. "\\"
@@ -2748,10 +2748,14 @@ function NDA:BuildOptionsPanel()
     gateLogo:SetPoint("CENTER", gateSeat, "CENTER", 0, 0)
     local gateFrameTex = gateLogo:CreateTexture(nil, "ARTWORK", nil, 0)
     gateFrameTex:SetAllPoints(true)
-    gateFrameTex:SetTexture(NDA_EMBLEM_FRAME)
+    gateFrameTex:SetTexture(NDA_EMBLEM_FRAME, nil, nil, "TRILINEAR")
+    if gateFrameTex.SetSnapToPixelGrid then gateFrameTex:SetSnapToPixelGrid(false) end
+    if gateFrameTex.SetTexelSnappingBias then gateFrameTex:SetTexelSnappingBias(0) end
     local gateMarkTex = gateLogo:CreateTexture(nil, "ARTWORK", nil, 1)
     gateMarkTex:SetAllPoints(true)
-    gateMarkTex:SetTexture(NDA_EMBLEM_MARK)
+    gateMarkTex:SetTexture(NDA_EMBLEM_MARK, nil, nil, "TRILINEAR")
+    if gateMarkTex.SetSnapToPixelGrid then gateMarkTex:SetSnapToPixelGrid(false) end
+    if gateMarkTex.SetTexelSnappingBias then gateMarkTex:SetTexelSnappingBias(0) end
     panel:TrackColor(function(r, g, b)
         local lr, lg, lb = UI.ComputeLightColor(r, g, b)
         gateMarkTex:SetVertexColor(lr, lg, lb, 1)
