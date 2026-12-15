@@ -2,6 +2,25 @@
 
 ---
 
+## v12.1.14 — December 14, 2026
+
+### Localization — Complete 10-Language Options Panel
+
+- **Full options panel translations.** Completed translations across all 10 supported non-English languages (German, Spanish EU/MX, French, Italian, Korean, Portuguese, Russian, Simplified Chinese, and Traditional Chinese) for every `/nda` options tab, alert row control, voice priority label, HUD typography setting, and profile import/export message.
+
+### Rotation & Spec Alert Fixes (Patch 12.1.7)
+
+- **Fire Mage:** Removed the obsolete Phoenix Flames alert and repositioned Meteor to the center default offset so the remaining alerts stack cleanly.
+- **Arcane Mage:** Set the Spend Arcane Charges alert to disabled by default on new profiles (the voice cue remains available if you turn it back on). Existing profiles keep their saved toggle; you can switch it off anytime in `/nda` -> Alerts.
+- **Beast Mastery Hunter:** Removed the legacy Bloodshed and Marksmanship-only Kill Shot alerts and tightened Wild Thrash into the updated alert stack.
+- **Marksmanship Hunter:** Enabled the Volley alert by default on new profiles. Existing profiles keep their saved toggle; you can switch it on anytime in `/nda` -> Alerts.
+- **Survival Hunter:** Removed the unlearnable Flanking Strike, Explosive Shot, and Kill Shot alerts from the Survival alert list.
+- **Elemental Shaman:** Removed the Elemental Blast alert, updated Voltaic Blaze's tracked cooldown from 10 seconds to 15 seconds, and re-packed the remaining alert positions.
+- **Enhancement Shaman:** Corrected Surging Totem's tracked cooldown from 25 seconds to 60 seconds so the alert stays accurate after casting.
+- **Shaman verification note:** The Elemental and Enhancement Shaman fixes above were checked by code review and static checks only, not tested in game.
+- **Outlaw Rogue:** Cleaned up Roll the Bones spell tracking to use only the active Midnight spell ID so cooldown tracking stays reliable.
+- **Smaller addon package:** Removed the 44 retired voice audio files for Phoenix Flames, Flanking Strike, Bloodshed, and Elemental Blast across all 11 languages.
+
 ## v12.1.13 — December 13, 2026
 
 ### UI & Visual Polish

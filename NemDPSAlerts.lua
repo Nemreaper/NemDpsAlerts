@@ -14,7 +14,7 @@ _G.NemDPSAlerts = NemDPSAlerts
 local NDA = NemDPSAlerts
 ns.NDA = NDA
 
-NDA.VERSION = "v12.1.13"
+NDA.VERSION = "v12.1.14"
 NDA.ADDON_NAME = ADDON_NAME
 
 local NDA_ROOT = "Interface\\AddOns\\" .. tostring(ADDON_NAME or "NemDPSAlerts") .. "\\"
