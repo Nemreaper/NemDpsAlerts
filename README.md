@@ -1,8 +1,20 @@
 # Nem: DPS Alerts
 
-High-visibility rotational alerts, short cooldown readiness, safe resource caps, and voice cues for all 27 DPS specializations. Type /nda to open options.
+Notice capped resources and ready rotational abilities without searching your action bars.
 
-Latest release: **`v12.1.14`**
+[Download on CurseForge](https://www.curseforge.com/wow/addons/nem-dps-alerts) · [Download the GitHub ZIP](https://github.com/Nemreaper/NemDpsAlerts/releases/latest)
+
+![Rogue combo points full alert in combat](https://media.forgecdn.net/attachments/2294/682/dps-g1-hero-jpg.jpg)
+
+*Rogue combo points full alert in combat. From the [public CurseForge gallery](https://www.curseforge.com/wow/addons/nem-dps-alerts/gallery).*
+
+## Start here
+
+1. Install the addon with CurseForge, or extract the release ZIP into `Interface/AddOns/`.
+2. Restart WoW or run `/reload`, then enter `/nda` to open options.
+3. Use the options preview to check placement and readability, then choose the alerts you want for your spec.
+
+Requires World of Warcraft Retail or WoW Forever. The supported interface versions and manual installation steps are below.
 
 ## Supported Game Versions
 
