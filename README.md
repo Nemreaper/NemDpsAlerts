@@ -4,9 +4,16 @@ High-visibility rotational alerts, short cooldown readiness, safe resource caps,
 
 [Download on CurseForge](https://www.curseforge.com/wow/addons/nem-dps-alerts) · [Download GitHub ZIP (v12.1.14)](https://github.com/Nemreaper/NemDpsAlerts/releases/latest) · [Nem's Nexus Discord](https://discord.gg/jCp23AmQ6P)
 
+![Nem: DPS Alerts](images/cover.png)
+
+<details>
+<summary>Screenshots</summary>
+
 ![Rogue combo points full alert in combat](https://media.forgecdn.net/attachments/2294/682/dps-g1-hero-jpg.jpg)
 
 *Rogue combo points full alert in combat. From the [public CurseForge gallery](https://www.curseforge.com/wow/addons/nem-dps-alerts/gallery).*
+
+</details>
 
 ## Download and install
 
