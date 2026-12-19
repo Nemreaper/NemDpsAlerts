@@ -375,11 +375,61 @@ local function SampleReady(tracker, info, spellID)
     return nil
 end
 
+local function ReadBooleanCall(fn, ...)
+    if type(fn) ~= "function" then return nil end
+    local ok, value = pcall(fn, ...)
+    if not ok then return nil end
+    return SafeBoolean(value)
+end
+
 local function ReadPlayerDead()
-    if type(UnitIsDeadOrGhost) ~= "function" then return nil end
-    local ok, dead = pcall(UnitIsDeadOrGhost, "player")
-    if ok then return SafeBoolean(dead) end
-    return nil
+    return ReadBooleanCall(UnitIsDeadOrGhost, "player")
+end
+
+local function ReadPetBattleSuppression()
+    local petBattles = rawget(_G, "C_PetBattles")
+    if type(petBattles) ~= "table" then return false end
+    local okFn, isInBattle = pcall(function() return petBattles.IsInBattle end)
+    if not okFn then return nil end
+    if isInBattle == nil then return false end
+    if type(isInBattle) ~= "function" then return nil end
+    return ReadBooleanCall(isInBattle)
+end
+
+local function ReadVehicleOrOverrideSuppression()
+    local sawUnknown = false
+    if type(UnitHasVehicleUI) == "function" then
+        local hasVehicle = ReadBooleanCall(UnitHasVehicleUI, "player")
+        if hasVehicle == true then return true end
+        if hasVehicle == nil then sawUnknown = true end
+    end
+    if type(C_ActionBar) == "table" and type(C_ActionBar.HasOverrideActionBar) == "function" then
+        local hasOverride = ReadBooleanCall(C_ActionBar.HasOverrideActionBar)
+        if hasOverride == true then return true end
+        if hasOverride == nil then sawUnknown = true end
+    end
+    local inPetBattle = ReadPetBattleSuppression()
+    if inPetBattle == true then return true end
+    if inPetBattle == nil then sawUnknown = true end
+    if NDA.inPetBattle == true then return true end
+    if sawUnknown then return nil end
+    return false
+end
+
+local function ReadOOCTravelSuppression()
+    local sawUnknown = false
+    if type(IsMounted) == "function" then
+        local mounted = ReadBooleanCall(IsMounted)
+        if mounted == true then return true end
+        if mounted == nil then sawUnknown = true end
+    end
+    if type(UnitOnTaxi) == "function" then
+        local onTaxi = ReadBooleanCall(UnitOnTaxi, "player")
+        if onTaxi == true then return true end
+        if onTaxi == nil then sawUnknown = true end
+    end
+    if sawUnknown then return nil end
+    return false
 end
 
 function CT:Seed(tracker, cooldownEvent, cooldownOnly, chargeEvent)
@@ -620,6 +670,16 @@ local MODULE_EVENTS = {
     "PLAYER_DEAD",
     "PLAYER_ALIVE",
     "PLAYER_UNGHOST",
+    "UNIT_ENTERED_VEHICLE",
+    "UNIT_EXITED_VEHICLE",
+    "UPDATE_OVERRIDE_ACTIONBAR",
+    "PLAYER_MOUNT_DISPLAY_CHANGED",
+    "PLAYER_CONTROL_LOST",
+    "PLAYER_CONTROL_GAINED",
+    "ZONE_CHANGED_NEW_AREA",
+    "PET_BATTLE_OPENING_START",
+    "PET_BATTLE_OVER",
+    "UNIT_FLAGS",
     "UNIT_SPELLCAST_SUCCEEDED",
     "SPELL_UPDATE_COOLDOWN",
     "SPELL_UPDATE_CHARGES",
@@ -768,12 +828,13 @@ function NDA:RegisterRotationSpec(specKey, config)
         alert.key = specKey .. "__" .. source.key
         alert.label = source.label or source.cue or source.key
         if not source.text then
+            local upper = self._UpperUTF8 or string.upper
             if source.type == "resource-cap" then
-                alert.text = string.upper(alert.label .. " CAPPED")
+                alert.text = upper(alert.label .. " CAPPED")
             elseif source.type == "resource-threshold" or source.type == "usable" then
-                alert.text = string.upper(alert.label .. " READY")
+                alert.text = upper(alert.label .. " READY")
             else
-                alert.text = string.upper(alert.label .. " READY")
+                alert.text = upper(alert.label .. " READY")
             end
         end
         alert.yOffset = source.yOffset or -((index - 1) * 32)
@@ -795,7 +856,7 @@ function NDA:RegisterRotationSpec(specKey, config)
     end
 
     if self.ResolveAlertSpellNames then
-        self:ResolveAlertSpellNames(alerts, C_Spell, issecretvalue)
+        self:ResolveAlertSpellNames(alerts, C_Spell, issecretvalue, true)
     end
 
     local events = CopyArray(MODULE_EVENTS)
@@ -842,9 +903,24 @@ function NDA:RegisterRotationSpec(specKey, config)
         end
     end
 
+    function module:RefreshWorldState()
+        if not self.state.active then return end
+        self.state.unknown = {}
+        if NDA.RetryPendingSpellNames then NDA:RetryPendingSpellNames(self.alerts, true) end
+        self:RefreshAvailability()
+        if ReadPlayerDead() == false then
+            CT:ActivateSet(self.trackers)
+            CT:SeedSet(self.trackers)
+        else
+            CT:DeactivateSet(self.trackers)
+            CT:InvalidateSet(self.trackers)
+        end
+    end
+
     function module:OnActivate()
         self.state.active = true
         self.state.unknown = {}
+        if NDA.RetryPendingSpellNames then NDA:RetryPendingSpellNames(self.alerts, true) end
         self:RefreshAvailability()
         if ReadPlayerDead() == false then
             CT:ActivateSet(self.trackers)
@@ -920,6 +996,16 @@ function NDA:RegisterRotationSpec(specKey, config)
         if dead ~= false then
             CT:DeactivateSet(self.trackers)
             if dead == nil then
+                for _, alert in ipairs(self.alerts) do self.state.unknown[alert.key] = true end
+            end
+            return active
+        end
+        local suppressed = ReadVehicleOrOverrideSuppression()
+        if suppressed == false and combat ~= true then
+            suppressed = ReadOOCTravelSuppression()
+        end
+        if suppressed ~= false then
+            if suppressed == nil then
                 for _, alert in ipairs(self.alerts) do self.state.unknown[alert.key] = true end
             end
             return active

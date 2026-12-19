@@ -6,38 +6,110 @@
 -- filename. Persistence hardening now lives in the shared file; DPS-only restricted-
 -- value and alert-snapshot behavior remains in this compatibility layer.
 
-local DIAG_VERSION = 4   -- Must outrank the suite-wide version-3 snapshot collector
+local DIAG_VERSION  = 4   -- Must outrank the suite-wide version-3 snapshot collector
+local DIAG_REVISION = 2   -- Revision 2 aligns secret-value, identity, and unit-event guards
 
 local existing = _G.NemDiagnostics
-if existing and (existing.version or 0) >= DIAG_VERSION then return end
+if existing and ((existing.version or 0) > DIAG_VERSION
+    or ((existing.version or 0) == DIAG_VERSION and (existing.revision or 0) >= DIAG_REVISION)) then
+    return
+end
 
 local Diag = existing or {}
 _G.NemDiagnostics = Diag
-Diag.version = DIAG_VERSION
+Diag.version  = DIAG_VERSION
+Diag.revision = DIAG_REVISION
 
 local GetTime        = GetTime
 local string_format  = string.format
 local table_concat   = table.concat
 local table_sort     = table.sort
+local table_unpack   = unpack or rawget(table, "unpack")
 local math_floor     = math.floor
 local math_max       = math.max
-local issecretvalue  = issecretvalue or function() return false end
-local canaccessvalue = canaccessvalue or function() return true end
+
+local function issecretvalue(value)
+    local fn = _G.issecretvalue
+    if type(fn) ~= "function" then return false end
+    local ok, secret = pcall(fn, value)
+    if not ok then return true end
+    return secret == true
+end
 
 local function PlainOrNil(value)
     if issecretvalue(value) then return nil end
-    local ok, accessible = pcall(canaccessvalue, value)
-    if not ok or accessible ~= true or value == nil then return nil end
+    local canAccess = _G.canaccessvalue
+    if type(canAccess) == "function" then
+        local ok, accessible = pcall(canAccess, value)
+        if not ok or accessible ~= true or value == nil then return nil end
+    elseif value == nil then
+        return nil
+    end
     return value
 end
 
 local function SafeText(value, fallback)
     if issecretvalue(value) then return fallback end
-    local okAccess, accessible = pcall(canaccessvalue, value)
-    if not okAccess or accessible ~= true then return fallback end
+    local canAccess = _G.canaccessvalue
+    if type(canAccess) == "function" then
+        local okAccess, accessible = pcall(canAccess, value)
+        if not okAccess or accessible ~= true then return fallback end
+    end
+    if value == nil then return fallback end
     local okText, text = pcall(tostring, value)
     if not okText or issecretvalue(text) or text == nil then return fallback end
     return text
+end
+
+local function PlainString(value)
+    local plain = PlainOrNil(value)
+    if type(plain) ~= "string" then return nil end
+    return plain
+end
+
+local function PlainNonEmpty(value)
+    local plain = PlainString(value)
+    if plain == nil or plain == "" then return nil end
+    return plain
+end
+
+local function PlainNumber(value)
+    local plain = PlainOrNil(value)
+    if type(plain) ~= "number" then return nil end
+    return plain
+end
+
+local function FormatLog(fmt, ...)
+    if issecretvalue(fmt) then return "<restricted format>" end
+    local n = select("#", ...)
+    if n == 0 then
+        return SafeText(fmt, "<restricted format>")
+    end
+    local args = {}
+    local canAccess = _G.canaccessvalue
+    local hasAccessFn = type(canAccess) == "function"
+    for i = 1, n do
+        local v = select(i, ...)
+        if issecretvalue(v) then
+            args[i] = "<restricted>"
+        elseif hasAccessFn then
+            local okAccess, accessible = pcall(canAccess, v)
+            if okAccess and accessible == true then
+                args[i] = v
+            else
+                args[i] = "<restricted>"
+            end
+        else
+            args[i] = v
+        end
+    end
+    local ok, msg = pcall(string_format, fmt, table_unpack(args, 1, n))
+    if ok then
+        local text = SafeText(msg, nil)
+        if text ~= nil then return text end
+        return "<restricted>"
+    end
+    return SafeText(fmt, "<restricted format>")
 end
 
 local MAX_LINES  = 4000   -- Ring capacity; older lines roll off rather than grow forever.
@@ -90,8 +162,11 @@ end
 
 -- Declare an addon so the session header lists it. Returns a source-tagged logger.
 function Diag:RegisterSource(name, version, short)
-    self.sources[name] = version or "?"
-    return self:GetLogger(short or name)
+    local safeName = SafeText(name, nil)
+    if safeName ~= nil then
+        self.sources[safeName] = SafeText(version, "?")
+    end
+    return self:GetLogger(SafeText(short, safeName or "core"))
 end
 
 function Diag:RegisterAlertSnapshotProvider(name, provider)
@@ -103,17 +178,13 @@ end
 local function ConfigureLogger(logger, src)
     logger.src = src
     logger.Log = function(_, cat, fmt, ...)
-            if not Diag.active then return end
-            local ok, msg = pcall(string_format, fmt, ...)
-            local formatted = ok and SafeText(msg, nil) or nil
-            Push(SafeText(cat, "log"), formatted or SafeText(fmt, "<restricted format>"), src)
-        end
+        if not Diag.active then return end
+        Push(SafeText(cat, "log"), FormatLog(fmt, ...), src)
+    end
     logger.Debug = function(_, cat, fmt, ...)
-            if not Diag.active or not Diag.verbose then return end
-            local ok, msg = pcall(string_format, fmt, ...)
-            local formatted = ok and SafeText(msg, nil) or nil
-            Push(SafeText(cat, "dbg"), formatted or SafeText(fmt, "<restricted format>"), src)
-        end
+        if not Diag.active or not Diag.verbose then return end
+        Push(SafeText(cat, "dbg"), FormatLog(fmt, ...), src)
+    end
     logger.Mark = function(_, text) Diag:Mark(text, src) end
     logger.Snapshot = function(_, label, tbl) Diag:Snapshot(label, tbl, src) end
     -- Lets a hot call site skip building its arguments at all when no session is running.
@@ -143,17 +214,20 @@ function Diag:IsActive() return self.active end
 -- Always-captured line.
 function Diag:Log(cat, fmt, ...)
     if not self.active then return end
-    local ok, msg = pcall(string_format, fmt, ...)
-    local formatted = ok and SafeText(msg, nil) or nil
-    Push(SafeText(cat, "log"), formatted or SafeText(fmt, "<restricted format>"))
+    -- Legacy pre-rev2 singletons own an unreachable local event frame registered
+    -- globally on PLAYER_SPECIALIZATION_CHANGED that calls Diag:Log("evt", event).
+    -- Drop that unfiltered call when our player-scoped spec driver owns the event.
+    if self.suppressLegacySpecLog and select("#", ...) == 0
+        and PlainString(cat) == "evt" and PlainString(fmt) == "PLAYER_SPECIALIZATION_CHANGED" then
+        return
+    end
+    Push(SafeText(cat, "log"), FormatLog(fmt, ...))
 end
 
 -- Captured only under /nemdiag verbose, for high-volume detail.
 function Diag:Debug(cat, fmt, ...)
     if not self.active or not self.verbose then return end
-    local ok, msg = pcall(string_format, fmt, ...)
-    local formatted = ok and SafeText(msg, nil) or nil
-    Push(SafeText(cat, "dbg"), formatted or SafeText(fmt, "<restricted format>"))
+    Push(SafeText(cat, "dbg"), FormatLog(fmt, ...))
 end
 
 -- Operator-placed marker; this is what makes a log readable without context.
@@ -172,7 +246,7 @@ function Diag:Snapshot(label, tbl, src)
     local iterated = pcall(function()
         for key in pairs(plainTable) do
             local keyText = SafeText(key, nil)
-            if keyText then entries[#entries + 1] = { key = key, text = keyText } end
+            if keyText ~= nil then entries[#entries + 1] = { key = key, text = keyText } end
         end
     end)
     if not iterated then Push("snap", safeLabel .. ": <restricted table>", src) return end
@@ -184,11 +258,13 @@ function Diag:Snapshot(label, tbl, src)
             parts[#parts + 1] = entry.text .. "=<restricted>"
         else
             local accessible = PlainOrNil(value)
-            local valueType = accessible ~= nil and type(accessible) or nil
             if accessible == nil then
                 parts[#parts + 1] = entry.text .. "=<restricted>"
-            elseif valueType ~= "table" and valueType ~= "function" then
-                parts[#parts + 1] = entry.text .. "=" .. SafeText(accessible, "<restricted>")
+            else
+                local valueType = type(accessible)
+                if valueType ~= "table" and valueType ~= "function" then
+                    parts[#parts + 1] = entry.text .. "=" .. SafeText(accessible, "<restricted>")
+                end
             end
         end
     end
@@ -198,6 +274,7 @@ end
 -- ============================================================
 -- Session header
 -- ============================================================
+-- 12.1+ can answer these reads with a protected value, and a header line must never throw or print one.
 local function ReadPlain(fn, ...)
     if type(fn) ~= "function" then return nil end
     local ok, a, b = pcall(fn, ...)
@@ -205,16 +282,30 @@ local function ReadPlain(fn, ...)
     return PlainOrNil(a), PlainOrNil(b)
 end
 
-local function ReadTrue(fn, ...)
-    return ReadPlain(fn, ...) == true
+local function ReadPlainBool(fn, ...)
+    local v = ReadPlain(fn, ...)
+    if type(v) ~= "boolean" then return nil end
+    return v
+end
+
+local function ReadCombatText()
+    local combat = ReadPlainBool(UnitAffectingCombat, "player")
+    if combat == nil then return "unknown" end
+    return combat and "true" or "false"
+end
+
+local function TableFn(tbl, member)
+    tbl = PlainOrNil(tbl)
+    if type(tbl) ~= "table" then return nil end
+    local ok, fn = pcall(function() return tbl[member] end)
+    if ok and type(fn) == "function" then return fn end
+    return nil
 end
 
 -- The 12.x namespace is preferred member by member; the globals survive only as a fallback.
 local function SpecFn(member, legacy)
-    if type(C_SpecializationInfo) == "table" then
-        local ok, fn = pcall(function() return C_SpecializationInfo[member] end)
-        if ok and type(fn) == "function" then return fn end
-    end
+    local fn = TableFn(C_SpecializationInfo, member)
+    if fn then return fn end
     if type(legacy) == "function" then return legacy end
     return nil
 end
@@ -223,58 +314,105 @@ local function HeaderLines(reason)
     local out = {}
     local function add(s) out[#out + 1] = s end
 
-    local ver, build, _, iface = GetBuildInfo()
-    add(string_format("=== Nem Diagnostics v%d === session start (%s)", DIAG_VERSION, reason or "manual"))
-    add("When:   " .. date("%Y-%m-%d %H:%M:%S"))
-    add(string_format("Client: %s build %s interface %s", tostring(ver), tostring(build), tostring(iface)))
+    local buildOk, ver, build, _, iface
+    if type(GetBuildInfo) == "function" then
+        buildOk, ver, build, _, iface = pcall(GetBuildInfo)
+    end
+    if not buildOk then ver, build, iface = nil, nil, nil end
+    add(string_format("=== Nem Diagnostics v%d === session start (%s)", DIAG_VERSION, SafeText(reason, "manual")))
+    local whenOk, whenText = pcall(date, "%Y-%m-%d %H:%M:%S")
+    add("When:   " .. (whenOk and SafeText(whenText, "?") or "?"))
+    add(string_format("Client: %s build %s interface %s",
+        SafeText(ver, "?"), SafeText(build, "?"), SafeText(iface, "?")))
 
-    local name = ReadPlain(UnitName, "player") or "?"
-    local realm = ReadPlain(GetRealmName) or "?"
+    local regional = ReadPlainBool(_G.RegionalUniqueNamesEnabled)
+    local unmodFirst, unmodSecond = ReadPlain(_G.UnitNameUnmodified, "player")
+    local unitFirst, unitSecond = ReadPlain(UnitName, "player")
+    local firstName = PlainNonEmpty(unmodFirst) or PlainNonEmpty(unitFirst)
+    local surname = PlainNonEmpty(unmodSecond)
+    if regional == true and surname == nil then
+        surname = PlainNonEmpty(unitSecond)
+    end
+    local realm = PlainString((ReadPlain(GetRealmName)))
+
+    local charId
+    if regional == true then
+        if firstName ~= nil and surname ~= nil then
+            charId = firstName .. " " .. surname
+        else
+            charId = firstName or "?"
+        end
+        if realm ~= nil and realm ~= "" then
+            charId = charId .. "-" .. realm
+        end
+    else
+        charId = firstName or "?"
+        if realm == nil then
+            charId = charId .. "-?"
+        elseif realm ~= "" then
+            charId = charId .. "-" .. realm
+        end
+    end
+
     local className, classToken = ReadPlain(UnitClass, "player")
-    local class = className or classToken or "?"
-    local lvl = ReadPlain(UnitLevel, "player") or 0
-    add(string_format("Char:   %s-%s  level %s  %s", name, realm, tostring(lvl), class))
+    local class = PlainNonEmpty(className) or PlainNonEmpty(classToken) or "?"
+    local lvl = PlainNumber((ReadPlain(UnitLevel, "player")))
+    local lvlText = lvl ~= nil and tostring(lvl) or "?"
+    add(string_format("Char:   %s  level %s  %s", charId, lvlText, class))
 
     local specLine = "Spec:   <none>"
-    local idx = ReadPlain(SpecFn("GetSpecialization", GetSpecialization))
+    local idx = PlainNumber((ReadPlain(SpecFn("GetSpecialization", GetSpecialization))))
     if idx ~= nil then
         local specID, specName = ReadPlain(SpecFn("GetSpecializationInfo", GetSpecializationInfo), idx)
         if specID ~= nil or specName ~= nil then
-            specLine = string_format("Spec:   %s (%s)", tostring(specName), tostring(specID))
+            specLine = string_format("Spec:   %s (%s)", SafeText(specName, "?"), SafeText(specID, "?"))
         end
     end
     -- GetSubTreeInfo takes (configID, subTreeID); a header line must never throw,
     -- so every talent-API touch here is pcall'd and falls back to the raw ID.
-    if C_ClassTalents and C_ClassTalents.GetActiveHeroTalentSpec then
-        local heroID = ReadPlain(C_ClassTalents.GetActiveHeroTalentSpec)
-        if heroID ~= nil then
+    local getHeroSpec = TableFn(C_ClassTalents, "GetActiveHeroTalentSpec")
+    if getHeroSpec then
+        local heroID = ReadPlain(getHeroSpec)
+        if heroID ~= nil and heroID ~= false and heroID ~= 0 then
             local heroName = heroID
-            if C_Traits and C_Traits.GetSubTreeInfo and C_ClassTalents.GetActiveConfigID then
-                local configID = ReadPlain(C_ClassTalents.GetActiveConfigID)
-                if configID ~= nil then
-                    local info = ReadPlain(C_Traits.GetSubTreeInfo, configID, heroID)
+            local getConfigID = TableFn(C_ClassTalents, "GetActiveConfigID")
+            local getSubTreeInfo = TableFn(C_Traits, "GetSubTreeInfo")
+            if getConfigID and getSubTreeInfo then
+                local configID = ReadPlain(getConfigID)
+                if configID ~= nil and configID ~= false then
+                    local info = ReadPlain(getSubTreeInfo, configID, heroID)
                     if type(info) == "table" then
-                        local infoName = ReadPlain(function(value) return value.name end, info)
+                        local infoName = PlainNonEmpty((ReadPlain(function(t) return t.name end, info)))
                         if infoName ~= nil then heroName = infoName end
                     end
                 end
             end
-            specLine = specLine .. "  hero=" .. tostring(heroName)
+            specLine = specLine .. "  hero=" .. SafeText(heroName, "?")
         end
     end
     add(specLine)
 
-    local group = "solo"
-    local groupSize = ReadPlain(GetNumGroupMembers) or 0
-    if ReadTrue(IsInRaid) then group = string_format("raid %d", groupSize)
-    elseif ReadTrue(IsInGroup) then group = string_format("party %d", groupSize) end
-    add(string_format("Group:  %s   combat=%s", group, tostring(ReadTrue(UnitAffectingCombat, "player"))))
+    local inRaid = ReadPlainBool(IsInRaid)
+    local inGroup = ReadPlainBool(IsInGroup)
+    local groupSize = PlainNumber((ReadPlain(GetNumGroupMembers)))
+    local groupSizeText = groupSize ~= nil and tostring(groupSize) or "?"
+    local group
+    if inRaid == true then
+        group = "raid " .. groupSizeText
+    elseif inGroup == true then
+        group = "party " .. groupSizeText
+    elseif inRaid == false and inGroup == false then
+        group = "solo"
+    else
+        group = "unknown"
+    end
+    add(string_format("Group:  %s   combat=%s", group, ReadCombatText()))
 
     local names = {}
     for n in pairs(Diag.sources) do names[#names + 1] = n end
     table_sort(names)
     local parts = {}
-    for _, n in ipairs(names) do parts[#parts + 1] = n .. " " .. tostring(Diag.sources[n]) end
+    for _, n in ipairs(names) do parts[#parts + 1] = n .. " " .. SafeText(Diag.sources[n], "?") end
     add("Addons: " .. (#parts > 0 and table_concat(parts, ", ") or "<none registered>"))
     add(string_format("Mode:   verbose=%s auto-start=%s", tostring(Diag.verbose), tostring(Diag.autoStart)))
     add("--------------------------------------------------------------")
@@ -373,7 +511,8 @@ end
 local MAX_PERSIST = 2500
 
 local function CleanPersistedLine(value)
-    if type(value) ~= "string" or value:find("%z") then return nil end
+    value = PlainString(value)
+    if value == nil or value:find("%z") then return nil end
     if #value <= MAX_CHUNK then return value end
     return value:sub(1, MAX_CHUNK - 16) .. " ...<truncated>"
 end
@@ -398,7 +537,8 @@ function Diag:SaveStore()
     -- the record someone is trying to keep when they log out to report a bug.
     if #lines > 0 then
         NemDiagnosticsDB.previous = lines
-        NemDiagnosticsDB.savedAt  = date("%Y-%m-%d %H:%M:%S")
+        local whenOk, whenText = pcall(date, "%Y-%m-%d %H:%M:%S")
+        NemDiagnosticsDB.savedAt  = whenOk and SafeText(whenText, "?") or "?"
     end
     NemDiagnosticsDB.settings  = { verbose = self.verbose, autoStart = self.autoStart }
 end
@@ -421,8 +561,8 @@ function Diag:LoadStore()
     end
     if #cleaned > 0 then
         self.previous = cleaned
-        local savedAt = NemDiagnosticsDB.savedAt
-        if type(savedAt) == "string" and #savedAt <= 64 and not savedAt:find("%z") then
+        local savedAt = PlainString(NemDiagnosticsDB.savedAt)
+        if savedAt ~= nil and #savedAt <= 64 and not savedAt:find("%z") then
             self.previousSavedAt = savedAt
         end
     end
@@ -560,17 +700,39 @@ end
 -- ============================================================
 -- Automatic capture
 -- ============================================================
-if not existing then
-    local driver = CreateFrame("Frame")
+local function NewEventFrame()
+    return CreateFrame("Frame")
+end
+
+local function RegisterSpecEvent(frame)
+    if type(frame.UnregisterEvent) == "function" then
+        pcall(frame.UnregisterEvent, frame, "PLAYER_SPECIALIZATION_CHANGED")
+    end
+    local unitOk = type(frame.RegisterUnitEvent) == "function"
+        and pcall(frame.RegisterUnitEvent, frame, "PLAYER_SPECIALIZATION_CHANGED", "player")
+    if not unitOk then
+        pcall(frame.RegisterEvent, frame, "PLAYER_SPECIALIZATION_CHANGED")
+    end
+end
+
+local function HandleSpecEvent(unitTarget)
+    if issecretvalue(unitTarget) then return end
+    if unitTarget ~= nil and PlainString(unitTarget) ~= "player" then return end
+    if not Diag.active then return end
+    Push("evt", "PLAYER_SPECIALIZATION_CHANGED")
+end
+
+local function RegisterDriverEvents(frame)
     for _, ev in ipairs({
         "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "PLAYER_DEAD",
-        "PLAYER_ALIVE", "PLAYER_UNGHOST", "PLAYER_SPECIALIZATION_CHANGED",
+        "PLAYER_ALIVE", "PLAYER_UNGHOST",
         "ADDON_LOADED", "PLAYER_LOGOUT",
     }) do
-        driver:RegisterEvent(ev)
+        pcall(frame.RegisterEvent, frame, ev)
     end
+    RegisterSpecEvent(frame)
 
-    driver:SetScript("OnEvent", function(_, event)
+    frame:SetScript("OnEvent", function(_, event, unitTarget)
         -- Saved variables appear per addon, so keep trying until one supplies the store.
         if event == "ADDON_LOADED" then
             if not Diag.storeLoaded then Diag.storeLoaded = Diag:LoadStore() end
@@ -589,8 +751,38 @@ if not existing then
             Diag:Log("evt", "COMBAT END")
             return
         end
-        Diag:Log("evt", event)
+        if event == "PLAYER_SPECIALIZATION_CHANGED" then
+            HandleSpecEvent(unitTarget)
+            return
+        end
+        Diag:Log("evt", SafeText(event, "<restricted>"))
     end)
+end
+
+local function RegisterSpecDriver(frame)
+    RegisterSpecEvent(frame)
+    frame:SetScript("OnEvent", function(_, event, unitTarget)
+        if event == "PLAYER_SPECIALIZATION_CHANGED" then
+            HandleSpecEvent(unitTarget)
+        end
+    end)
+end
+
+if not existing then
+    local driver = NewEventFrame()
+    Diag.driver = driver
+    RegisterDriverEvents(driver)
+elseif type(Diag.driver) == "table" then
+    RegisterDriverEvents(Diag.driver)
+else
+    -- Upgrading over a pre-rev2 singleton whose local driver frame is unreachable:
+    -- suppress its unfiltered PLAYER_SPECIALIZATION_CHANGED log and own that event
+    -- on a dedicated player-scoped frame without duplicating combat/logout hooks.
+    Diag.suppressLegacySpecLog = true
+    if type(Diag.specDriver) ~= "table" then
+        Diag.specDriver = NewEventFrame()
+    end
+    RegisterSpecDriver(Diag.specDriver)
 end
 
 -- ============================================================
@@ -599,24 +791,26 @@ end
 -- Tracker state alone cannot show whether a ready alert reached the screen.
 function Diag:AlertSnapshot(label)
     if not self.active then self:Start("snapshot") end
-    if label and label ~= "" then self:Mark(label) end
+    local safeLabel = PlainNonEmpty(label)
+    if safeLabel ~= nil then self:Mark(safeLabel) end
 
     local providerNames = {}
     for name, provider in pairs(self.alertSnapshotProviders) do
-        if type(provider) == "function" then providerNames[#providerNames + 1] = name end
-    end
-    table_sort(providerNames)
-    if #providerNames > 0 then
-        self:Log("snap", "combat=%s group=%s providers=%d",
-            tostring(ReadTrue(UnitAffectingCombat, "player")),
-            tostring(ReadTrue(IsInGroup)), #providerNames)
-        for _, name in ipairs(providerNames) do
-            self:Log("snap", "source=%s", name)
-            local ok, err = pcall(self.alertSnapshotProviders[name], self)
-            if not ok then self:Log("error", "snapshot provider %s failed: %s", name, tostring(err)) end
+        if type(provider) == "function" then
+            local safeName = SafeText(name, nil)
+            if safeName ~= nil then providerNames[#providerNames + 1] = safeName end
         end
     end
-
+    table_sort(providerNames)
+    local inGroup = ReadPlainBool(IsInGroup)
+    local groupText = inGroup == nil and "unknown" or (inGroup and "true" or "false")
+    self:Log("snap", "combat=%s group=%s providers=%d",
+        ReadCombatText(), groupText, #providerNames)
+    for _, name in ipairs(providerNames) do
+        self:Log("snap", "source=%s", name)
+        local ok, err = pcall(self.alertSnapshotProviders[name], self)
+        if not ok then self:Log("error", "snapshot provider %s failed: %s", name, SafeText(err, "<restricted>")) end
+    end
 end
 
 -- ============================================================

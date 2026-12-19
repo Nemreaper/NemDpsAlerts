@@ -478,6 +478,7 @@ end
 
 function Gate.Refresh(event)
     local previous = Gate.lastKnown
+    local previousState = Gate.state
     local okEval, result = pcall(Gate.Evaluate)
     if not okEval or type(result) ~= "table" then result = { reason = "evaluate_error" } end
     result.event = event
@@ -490,7 +491,8 @@ function Gate.Refresh(event)
         retryOutOfCombat = false
         Gate.lastKnown = result
     end
-    if talentsChanged or Changed(previous, Gate.lastKnown) then Notify(previous) end
+    local recovered = previous ~= nil and previousState ~= nil and previousState.isDps == nil and result.isDps ~= nil
+    if talentsChanged or recovered or Changed(previous, Gate.lastKnown) then Notify(previous) end
     return result
 end
 

@@ -298,10 +298,8 @@ local function WrapModule(module, plan)
     end
 end
 
-local function SelectEntry(class)
-    if class == nil or Gate.IsDps() ~= true then return nil end
-    local top = Gate.TopTabs()
-    local info = Forever.classes[class]
+local function SelectEntryFromTabs(class, top)
+    local info = class and Forever.classes[class]
     if type(top) ~= "table" or not info then return nil end
     for _, entry in ipairs(info.modules) do
         for _, tab in ipairs(entry.mainTabs) do
@@ -311,21 +309,90 @@ local function SelectEntry(class)
     return nil
 end
 
+local function IsSelectedModuleActive()
+    local entry = Forever.selected
+    local module = entry and entry.module
+    return module ~= nil
+        and NDA.db ~= nil and NDA.db.enabled == true
+        and NDA.activeModule == module
+        and module.state ~= nil and module.state.active == true
+end
+
+local function SelectEntry(class, allowRetain)
+    if class == nil then return nil end
+    local latest = Gate.state
+    if type(latest) == "table" and latest.isDps ~= nil then
+        if latest.isDps ~= true then return nil end
+        return SelectEntryFromTabs(class, latest.topTabs)
+    end
+    -- Only an already-active module may retain its route across a transient
+    -- unreadable read; inactive/re-enabled modules require fresh role proof.
+    if not allowRetain then return nil end
+    if Gate.IsDps() ~= true then return nil end
+    return SelectEntryFromTabs(class, Gate.TopTabs())
+end
+
 local playerClass
 local function PlayerClass()
     if playerClass == nil and type(Gate.PlayerClass) == "function" then playerClass = Gate.PlayerClass() end
     return playerClass
 end
 
+Forever.specRead = { source = "not_read" }
+local fallbackLogged = false
+
+local function ReadRawForeverSpecID()
+    if type(C_SpecializationInfo) ~= "table" then return nil end
+    local okGet, getIndex = pcall(function() return C_SpecializationInfo.GetSpecialization end)
+    local okInfo, getInfo = pcall(function() return C_SpecializationInfo.GetSpecializationInfo end)
+    if not okGet or type(getIndex) ~= "function" or not okInfo or type(getInfo) ~= "function" then return nil end
+    local index = ReadNumber(getIndex)
+    if index == nil or index <= 0 then return nil end
+    local specID = ReadNumber(getInfo, index, false, false)
+    if specID == nil or specID <= 0 then return nil end
+    return specID
+end
+
 function Forever.Route()
     local class = PlayerClass()
-    local entry = SelectEntry(class)
+    local entry = SelectEntry(class, IsSelectedModuleActive())
     local specID = class and Forever.CLASS_SPEC_IDS[class]
     if specID and NDA.specIDMap then NDA.specIDMap[specID] = entry and entry.module or nil end
     local changed = Forever.selected ~= entry
     Forever.selected = entry
     return changed
 end
+
+-- Route all Forever spec-activation entry points through class + top-tab authority.
+-- Class/home ID stays distinct from synthetic module IDs; unreadable/non-DPS roles
+-- keep NDA.specIDMap[classSpec] nil so ActivateSpec never activates a module.
+function Forever.ResolveSpecID()
+    Forever.Route()
+    local raw = ReadRawForeverSpecID()
+    local class = PlayerClass()
+    local classSpec = class and Forever.CLASS_SPEC_IDS[class] or nil
+    local resolved, source
+    if classSpec then
+        resolved = classSpec
+        source = (raw == classSpec) and "live" or "class_fallback"
+    elseif class then
+        resolved, source = nil, "unsupported_class"
+    else
+        resolved, source = nil, "class_unreadable"
+    end
+    local read = Forever.specRead
+    read.raw, read.class, read.resolved, read.source = raw, class, resolved, source
+    if source == "class_fallback" then
+        if not fallbackLogged then
+            fallbackLogged = true
+            Log("spec fallback class=%s raw=%s resolved=%s", tostring(class), tostring(raw), tostring(resolved))
+        end
+    else
+        fallbackLogged = false
+    end
+    return resolved
+end
+NDA.GetSpecID = Forever.ResolveSpecID
 
 local function RefreshActiveModule()
     local entry = Forever.selected
@@ -340,7 +407,8 @@ function Forever.OnGateChanged()
     local changed = Forever.Route()
     Log("gate dps=%s reason=%s module=%s", tostring(Gate.IsDps()), tostring(Gate.state and Gate.state.reason),
         tostring(Forever.selected and Forever.selected.key or "none"))
-    if changed then
+    local wanted = Forever.selected and Forever.selected.module or nil
+    if changed or NDA.activeModule ~= wanted then
         if NDA.db and NDA.ActivateSpec then NDA:ActivateSpec(NDA.GetSpecID(false)) end
     else
         RefreshActiveModule()

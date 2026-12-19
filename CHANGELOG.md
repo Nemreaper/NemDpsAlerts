@@ -2,6 +2,25 @@
 
 ---
 
+## v12.1.15 — December 19, 2026
+
+### Reliability & Alert Suppression
+
+- **Suppress alerts outside normal gameplay.** Alerts now automatically pause while in a vehicle, using an override action bar, in a pet battle, or under loss of control, as well as while mounted or on a taxi out of combat, and resume cleanly when gameplay returns.
+- **Same-spec zoning refresh.** Zoning or reloading on the same specialization now immediately refreshes spell availability and cooldown tracking so alerts stay accurate across loading screens.
+- **Cold-cache spell name retry.** Alerts whose spell names are not yet cached at login now retry cleanly once spell data arrives instead of getting stuck with missing labels.
+- **Leaner combat event handling.** Scoped unit events directly to the player and removed redundant cooldown re-evaluations during combat.
+
+### WoW Forever
+
+- **Spec-activation fallback & fresh role verification.** Added a class-based spec-activation fallback when WoW Forever specialization queries return unexpected values, while requiring fresh DPS role verification before reactivating after being disabled or recovering from an unreadable talent state.
+
+### Display, Localization & Diagnostics
+
+- **Full Latin & Cyrillic uppercase support.** Alert text uppercasing now properly handles accented Latin and Cyrillic UTF-8 characters across localized clients.
+- **Updated Audio priority legend.** Clarified the Audio tab priority wording across all 11 supported languages to reflect shared cue pacing and priority ordering.
+- **Hardened diagnostics.** Added Patch 12.1 secret-value guards, WoW Forever two-part character name support, and upgrade migration guards across `/nemd` and DPS diagnostics.
+
 ## v12.1.14 — December 14, 2026
 
 ### Localization — Complete 10-Language Options Panel

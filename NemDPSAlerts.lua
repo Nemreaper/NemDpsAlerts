@@ -14,7 +14,7 @@ _G.NemDPSAlerts = NemDPSAlerts
 local NDA = NemDPSAlerts
 ns.NDA = NDA
 
-NDA.VERSION = "v12.1.14"
+NDA.VERSION = "v12.1.15"
 NDA.ADDON_NAME = ADDON_NAME
 
 local NDA_ROOT = "Interface\\AddOns\\" .. tostring(ADDON_NAME or "NemDPSAlerts") .. "\\"
@@ -123,6 +123,173 @@ end
 
 NDA.Msg = Msg
 
+-- Unicode-aware uppercase for localized alert banners (ASCII, Latin-1, Latin Extended-A/B, Cyrillic)
+-- while preserving WoW color/escape codes (|cAARRGGBB, |r, ||) and multi-byte CJK/Hangul.
+function NDA._UpperUTF8(s)
+    if type(s) ~= "string" or s == "" then return s end
+    local sbyte, schar, ssub = string.byte, string.char, string.sub
+    local out = {}
+    local i, len = 1, #s
+    while i <= len do
+        local b1 = sbyte(s, i)
+        if b1 == 0x7C and i < len then
+            local b2 = sbyte(s, i + 1)
+            if b2 == 0x63 and i + 9 <= len and ssub(s, i + 2, i + 9):match("^[0-9a-fA-F]+$") then
+                out[#out + 1] = ssub(s, i, i + 9)
+                i = i + 10
+            elseif b2 == 0x72 or b2 == 0x7C then
+                out[#out + 1] = ssub(s, i, i + 1)
+                i = i + 2
+            else
+                out[#out + 1] = "|"
+                i = i + 1
+            end
+        elseif b1 >= 0x61 and b1 <= 0x7A then
+            out[#out + 1] = schar(b1 - 32)
+            i = i + 1
+        elseif b1 == 0xC2 and i < len then
+            local b2 = sbyte(s, i + 1)
+            if b2 == 0xB5 then
+                out[#out + 1] = schar(0xCE, 0x9C)
+            else
+                out[#out + 1] = ssub(s, i, i + 1)
+            end
+            i = i + 2
+        elseif b1 == 0xC3 and i < len then
+            local b2 = sbyte(s, i + 1)
+            if (b2 >= 0xA0 and b2 <= 0xB6) or (b2 >= 0xB8 and b2 <= 0xBE) then
+                out[#out + 1] = schar(0xC3, b2 - 0x20)
+            elseif b2 == 0x9F then
+                out[#out + 1] = "SS"
+            elseif b2 == 0xBF then
+                out[#out + 1] = schar(0xC5, 0xB8)
+            else
+                out[#out + 1] = ssub(s, i, i + 1)
+            end
+            i = i + 2
+        elseif b1 == 0xC4 and i < len then
+            local b2 = sbyte(s, i + 1)
+            if b2 == 0xB1 then
+                out[#out + 1] = "I"
+            elseif (b2 >= 0x81 and b2 <= 0xB7 and b2 % 2 == 1)
+                or (b2 >= 0xBA and b2 <= 0xBE and b2 % 2 == 0) then
+                out[#out + 1] = schar(0xC4, b2 - 1)
+            else
+                out[#out + 1] = ssub(s, i, i + 1)
+            end
+            i = i + 2
+        elseif b1 == 0xC5 and i < len then
+            local b2 = sbyte(s, i + 1)
+            if b2 == 0x80 then
+                out[#out + 1] = schar(0xC4, 0xBF)
+            elseif b2 == 0x89 then
+                out[#out + 1] = schar(0xCA, 0xBC, 0x4E)
+            elseif b2 == 0xBF then
+                out[#out + 1] = "S"
+            elseif (b2 >= 0x82 and b2 <= 0x88 and b2 % 2 == 0)
+                or (b2 >= 0x8B and b2 <= 0xB7 and b2 % 2 == 1)
+                or (b2 >= 0xBA and b2 <= 0xBE and b2 % 2 == 0) then
+                out[#out + 1] = schar(0xC5, b2 - 1)
+            else
+                out[#out + 1] = ssub(s, i, i + 1)
+            end
+            i = i + 2
+        elseif b1 == 0xC6 and i < len then
+            local b2 = sbyte(s, i + 1)
+            if b2 == 0x80 then
+                out[#out + 1] = schar(0xC9, 0x83)
+            elseif b2 == 0x95 then
+                out[#out + 1] = schar(0xC7, 0xB6)
+            elseif b2 == 0x9A then
+                out[#out + 1] = schar(0xC8, 0xBD)
+            elseif b2 == 0x9E then
+                out[#out + 1] = schar(0xC8, 0xA0)
+            elseif b2 == 0xBF then
+                out[#out + 1] = schar(0xC7, 0xB7)
+            elseif b2 == 0x83 or b2 == 0x85 or b2 == 0x88 or b2 == 0x8C
+                or b2 == 0x92 or b2 == 0x99 or b2 == 0xA1 or b2 == 0xA3
+                or b2 == 0xA5 or b2 == 0xA8 or b2 == 0xAD or b2 == 0xB0
+                or b2 == 0xB4 or b2 == 0xB6 or b2 == 0xB9 or b2 == 0xBD then
+                out[#out + 1] = schar(0xC6, b2 - 1)
+            else
+                out[#out + 1] = ssub(s, i, i + 1)
+            end
+            i = i + 2
+        elseif b1 == 0xC7 and i < len then
+            local b2 = sbyte(s, i + 1)
+            if b2 == 0x85 or b2 == 0x88 or b2 == 0x8B or b2 == 0xB2
+                or (b2 >= 0x8E and b2 <= 0x9C and b2 % 2 == 0)
+                or (b2 >= 0x9F and b2 <= 0xAF and b2 % 2 == 1)
+                or b2 == 0xB5
+                or (b2 >= 0xB9 and b2 <= 0xBF and b2 % 2 == 1) then
+                out[#out + 1] = schar(0xC7, b2 - 1)
+            elseif b2 == 0x86 or b2 == 0x89 or b2 == 0x8C or b2 == 0xB3 then
+                out[#out + 1] = schar(0xC7, b2 - 2)
+            elseif b2 == 0x9D then
+                out[#out + 1] = schar(0xC6, 0x8E)
+            elseif b2 == 0xB0 then
+                out[#out + 1] = schar(0x4A, 0xCC, 0x8C)
+            else
+                out[#out + 1] = ssub(s, i, i + 1)
+            end
+            i = i + 2
+        elseif b1 == 0xC8 and i < len then
+            local b2 = sbyte(s, i + 1)
+            if b2 == 0xBF then
+                out[#out + 1] = schar(0xE2, 0xB1, 0xBE)
+            elseif (b2 >= 0x81 and b2 <= 0x9F and b2 % 2 == 1)
+                or (b2 >= 0xA3 and b2 <= 0xB3 and b2 % 2 == 1)
+                or b2 == 0xBC then
+                out[#out + 1] = schar(0xC8, b2 - 1)
+            else
+                out[#out + 1] = ssub(s, i, i + 1)
+            end
+            i = i + 2
+        elseif b1 == 0xC9 and i < len then
+            local b2 = sbyte(s, i + 1)
+            if b2 == 0x80 then
+                out[#out + 1] = schar(0xE2, 0xB1, 0xBF)
+            elseif b2 == 0x82 or (b2 >= 0x87 and b2 <= 0x8F and b2 % 2 == 1) then
+                out[#out + 1] = schar(0xC9, b2 - 1)
+            else
+                out[#out + 1] = ssub(s, i, i + 1)
+            end
+            i = i + 2
+        elseif b1 == 0xD0 and i < len then
+            local b2 = sbyte(s, i + 1)
+            if b2 >= 0xB0 and b2 <= 0xBF then
+                out[#out + 1] = schar(0xD0, b2 - 0x20)
+            else
+                out[#out + 1] = ssub(s, i, i + 1)
+            end
+            i = i + 2
+        elseif b1 == 0xD1 and i < len then
+            local b2 = sbyte(s, i + 1)
+            if b2 >= 0x80 and b2 <= 0x8F then
+                out[#out + 1] = schar(0xD0, b2 + 0x20)
+            elseif b2 == 0x91 then
+                out[#out + 1] = schar(0xD0, 0x81)
+            else
+                out[#out + 1] = ssub(s, i, i + 1)
+            end
+            i = i + 2
+        elseif b1 >= 0xC2 and b1 <= 0xDF and i < len then
+            out[#out + 1] = ssub(s, i, i + 1)
+            i = i + 2
+        elseif b1 >= 0xE0 and b1 <= 0xEF and i + 2 <= len then
+            out[#out + 1] = ssub(s, i, i + 2)
+            i = i + 3
+        elseif b1 >= 0xF0 and b1 <= 0xF4 and i + 3 <= len then
+            out[#out + 1] = ssub(s, i, i + 3)
+            i = i + 4
+        else
+            out[#out + 1] = ssub(s, i, i)
+            i = i + 1
+        end
+    end
+    return table.concat(out)
+end
+
 -- Spell-backed alert strings are reusable locale templates. The client provides
 -- the localized spell name when it is readable; otherwise the authored English
 -- fallback keeps the alert usable without treating missing data as gameplay state.
@@ -137,7 +304,7 @@ local function GetAlertString(alert, field)
            and alert.textSpellFallback then
             name = alert.textSpellFallback
         elseif field == "text" then
-            name = string.upper(name)
+            name = NDA._UpperUTF8(name)
         end
         return string.format(value, name)
     end
@@ -145,7 +312,49 @@ local function GetAlertString(alert, field)
 end
 NDA.GetAlertString = GetAlertString
 
-function NDA:ResolveAlertSpellNames(alerts, spellAPI, isSecret)
+local pendingSpellNames = {}
+local requestedSpellLoads = {}
+local failedSpellLoadSeq = {}
+
+local function TrackPendingSpellName(alert, spellAPI)
+    local spellID = alert.spellID
+    if type(spellID) ~= "number" or spellID <= 0 then return end
+    local list = pendingSpellNames[spellID]
+    if not list then
+        list = {}
+        pendingSpellNames[spellID] = list
+    end
+    local exists = false
+    for i = 1, #list do
+        if list[i] == alert then exists = true; break end
+    end
+    if not exists then list[#list + 1] = alert end
+    if not requestedSpellLoads[spellID] and spellAPI and type(spellAPI.RequestLoadSpellData) == "function" then
+        local failedBefore = failedSpellLoadSeq[spellID] or 0
+        local ok = pcall(spellAPI.RequestLoadSpellData, spellID)
+        if ok and pendingSpellNames[spellID] and (failedSpellLoadSeq[spellID] or 0) == failedBefore then
+            requestedSpellLoads[spellID] = true
+        else
+            requestedSpellLoads[spellID] = nil
+        end
+    end
+end
+
+local function UntrackPendingSpellName(alert)
+    local spellID = alert.spellID
+    local list = spellID and pendingSpellNames[spellID]
+    if not list then return end
+    for i = #list, 1, -1 do
+        if list[i] == alert then table.remove(list, i) end
+    end
+    if #list == 0 then
+        pendingSpellNames[spellID] = nil
+        requestedSpellLoads[spellID] = nil
+    end
+end
+
+function NDA:ResolveAlertSpellNames(alerts, spellAPI, isSecret, requestLoad)
+    local resolvedAny = false
     for _, alert in ipairs(alerts) do
         if alert.spellID then
             local name
@@ -156,10 +365,68 @@ function NDA:ResolveAlertSpellNames(alerts, spellAPI, isSecret)
                     if not isSecret(candidate) and type(candidate) == "string" and candidate ~= "" then name = candidate end
                 end
             end
+            local wasFailed = alert.spellLookupFailed == true
             alert.spellLookupFailed = name == nil
             alert.spellName = name or alert.spellFallback
+            if name ~= nil then
+                if wasFailed then resolvedAny = true end
+                UntrackPendingSpellName(alert)
+            elseif requestLoad == true then
+                TrackPendingSpellName(alert, spellAPI)
+            end
         end
     end
+    return resolvedAny
+end
+
+function NDA:RetryPendingSpellNames(alerts, requestLoad)
+    if type(alerts) == "table" then
+        local unresolved = {}
+        for _, alert in ipairs(alerts) do
+            if alert.spellLookupFailed and alert.spellID then
+                unresolved[#unresolved + 1] = alert
+            end
+        end
+        if #unresolved == 0 then return false end
+        return self:ResolveAlertSpellNames(unresolved, C_Spell, issecretvalue, requestLoad == true)
+    end
+    local resolvedAny = false
+    local spellIDs = {}
+    for spellID in pairs(pendingSpellNames) do spellIDs[#spellIDs + 1] = spellID end
+    for _, spellID in ipairs(spellIDs) do
+        local list = pendingSpellNames[spellID]
+        if list then
+            local snapshot = {}
+            for i = 1, #list do snapshot[i] = list[i] end
+            if self:ResolveAlertSpellNames(snapshot, C_Spell, issecretvalue, requestLoad == true) then
+                resolvedAny = true
+            end
+        end
+    end
+    return resolvedAny
+end
+
+function NDA:OnSpellDataLoadFailed(spellID)
+    if type(spellID) ~= "number" or spellID <= 0 then return end
+    failedSpellLoadSeq[spellID] = (failedSpellLoadSeq[spellID] or 0) + 1
+    requestedSpellLoads[spellID] = nil
+end
+
+function NDA:OnSpellDataLoaded(spellID)
+    local list = pendingSpellNames[spellID]
+    if not list then return false end
+    local snapshot = {}
+    for i = 1, #list do snapshot[i] = list[i] end
+    local resolved = self:ResolveAlertSpellNames(snapshot, C_Spell, issecretvalue, false)
+    if not resolved then return false end
+    local mod = self.activeModule
+    if not mod or not mod.alerts then return false end
+    local inActive = {}
+    for _, alert in ipairs(mod.alerts) do inActive[alert] = true end
+    for _, alert in ipairs(snapshot) do
+        if inActive[alert] and not alert.spellLookupFailed then return true end
+    end
+    return false
 end
 
 -------------------------------------------------------------------------------
@@ -1090,7 +1357,7 @@ local function ReconcileLifeAuthority(lifeEvent)
     NDA.runtimeLifePending = NDA.runtimeDead and (lifeEvent == true or dead ~= true)
 end
 
-function NDA:ActivateSpec(specID)
+function NDA:ActivateSpec(specID, forceRefresh)
     local db = self.db
     self:CancelEvaluate()
     if self.testMode and self.StopTestMode then self:StopTestMode() end
@@ -1098,8 +1365,12 @@ function NDA:ActivateSpec(specID)
     if db and db.enabled and nextModule then ReconcileLifeAuthority() end
     if nextModule and self.activeModule == nextModule then
         self.activeSpec = specID
-        if db and db.enabled and nextModule.state and not nextModule.state.active then
-            SafeCall("OnActivate:" .. tostring(nextModule.specKey), nextModule.OnActivate, nextModule, db)
+        if db and db.enabled then
+            if nextModule.state and not nextModule.state.active then
+                SafeCall("OnActivate:" .. tostring(nextModule.specKey), nextModule.OnActivate, nextModule, db)
+            elseif forceRefresh and nextModule.RefreshWorldState then
+                SafeCall("RefreshWorldState:" .. tostring(nextModule.specKey), nextModule.RefreshWorldState, nextModule, db)
+            end
         end
         if self.RefreshModuleEvents then self:RefreshModuleEvents() end
         self:EvaluateCurrentSpec()
@@ -1954,6 +2225,7 @@ end
 
 function NDA:DisableRuntime()
     self:CancelEvaluate()
+    self.inPetBattle = false
     local module = self.activeModule
     if module and module.OnDeactivate then
         SafeCall("OnDeactivate:" .. tostring(module.specKey), module.OnDeactivate, module, self.db)
@@ -1968,7 +2240,11 @@ function NDA:SetEnabled(enabled)
     if not self.db then return false end
     self.db.enabled = enabled == true
     if self.db.enabled then
-        self:ActivateSpec(self.activeSpec)
+        if self.Forever then
+            self:ActivateSpec(NDA.GetSpecID(false))
+        else
+            self:ActivateSpec(self.activeSpec or NDA.GetSpecID())
+        end
     else
         self:DisableRuntime()
     end
@@ -2515,14 +2791,14 @@ function NDA:BuildOptionsPanel()
     -- M9 / P1: Sleek non-editable 4-column horizontal priority legend strips spanning full card width with 16px margins
     local prioCard = panel:Card(audContent, {
         title    = L["Voice Queue Priority Reference"],
-        subtitle = L["Higher preempts lower · Generic SFX bypass queue"],
+        subtitle = L["Higher plays first · Shared pacing for all cues"],
     })
     prioCard:SetPoint("TOPLEFT", audCard, "BOTTOMLEFT", 0, -10)
     prioCard:SetPoint("TOPRIGHT", audCard, "BOTTOMRIGHT", 0, -10)
 
     local pb = prioCard.body
     local TIERS = {
-        { name = "CRITICAL (4)", desc = L["Preempts all"],    bar = { 0.94, 0.35, 0.35 }, title = { 1.0,  0.54, 0.54 } },
+        { name = "CRITICAL (4)", desc = L["Highest priority"], bar = { 0.94, 0.35, 0.35 }, title = { 1.0,  0.54, 0.54 } },
         { name = "HIGH (3)",     desc = L["Urgent / CC"],     bar = { 0.96, 0.68, 0.28 }, title = { 1.0,  0.76, 0.42 } },
         { name = "NORMAL (2)",   desc = L["Standard alerts"], bar = { 0.72, 0.78, 0.88 }, title = { 0.88, 0.91, 0.96 } },
         { name = "LOW (1)",      desc = L["Maintenance"],     bar = { 0.44, 0.50, 0.60 }, title = { 0.58, 0.64, 0.72 } },
@@ -3670,14 +3946,30 @@ local CORE_EVENTS = {
     PLAYER_REGEN_DISABLED = true,
     PLAYER_REGEN_ENABLED = true,
     SPELLS_CHANGED = true,
+    SPELL_DATA_LOAD_RESULT = true,
     ADDON_RESTRICTION_STATE_CHANGED = true,
 }
 local PLAYER_UNIT_EVENTS = {
+    PLAYER_SPECIALIZATION_CHANGED = true,
     UNIT_SPELLCAST_SUCCEEDED = true,
     UNIT_POWER_UPDATE = true,
     UNIT_MAXPOWER = true,
+    UNIT_ENTERED_VEHICLE = true,
+    UNIT_EXITED_VEHICLE = true,
+    UNIT_FLAGS = true,
+}
+local PET_BATTLE_EVENTS = {
+    PET_BATTLE_OPENING_START = true,
+    PET_BATTLE_OVER = true,
 }
 local registeredModuleEvents = {}
+
+local function SupportsPetBattleEvents()
+    local petBattles = rawget(_G, "C_PetBattles")
+    if type(petBattles) ~= "table" then return false end
+    local ok, isInBattle = pcall(function() return petBattles.IsInBattle end)
+    return ok and type(isInBattle) == "function"
+end
 
 local function WriteDiagnosticSnapshot(diag)
     local module = NDA.activeModule
@@ -3726,7 +4018,8 @@ function NDA:RefreshModuleEvents()
     end
     for _, event in ipairs(module.events) do
         if not dispatchLabels[event] then dispatchLabels[event] = labelPrefix .. event end
-        if not CORE_EVENTS[event] and not registeredModuleEvents[event] then
+        if not CORE_EVENTS[event] and not registeredModuleEvents[event]
+            and (not PET_BATTLE_EVENTS[event] or SupportsPetBattleEvents()) then
             local ok
             if PLAYER_UNIT_EVENTS[event] and eventFrame.RegisterUnitEvent then
                 ok = pcall(eventFrame.RegisterUnitEvent, eventFrame, event, "player")
@@ -3765,7 +4058,8 @@ local function CurrentSpecID(allowCache)
     local getIndex = SpecializationFunction("GetSpecialization", GetSpecialization)
     local getInfo = SpecializationFunction("GetSpecializationInfo", GetSpecializationInfo)
     local index = PlainSpecializationRead(getIndex)
-    local specID = index and PlainSpecializationRead(getInfo, index, false, false) or nil
+    local specID = (type(index) == "number" and index > 0)
+        and PlainSpecializationRead(getInfo, index, false, false) or nil
     if type(specID) ~= "number" or specID <= 0 then specID = nil end
 
     if specID then
@@ -3850,7 +4144,7 @@ local specRefreshGeneration = 0
 local function StartLiveSpecRefresh()
     specRefreshGeneration = specRefreshGeneration + 1
     -- Events retry discovery. No repeating timer guesses when the API recovers.
-    NDA:ActivateSpec(CurrentSpecID(false))
+    NDA:ActivateSpec(NDA.GetSpecID(false))
 end
 
 local identityDeferred = false
@@ -3903,19 +4197,45 @@ local function OnEvent(_, event, arg1, ...)
     if identityDeferred and event == "PLAYER_LOGIN" then InitializeAddon(true) end
     if not NDA.db then return end
 
+    if event == "SPELL_DATA_LOAD_RESULT" then
+        if not issecretvalue(arg1) and type(arg1) == "number" then
+            local success = select(1, ...)
+            if not issecretvalue(success) then
+                if success == true then
+                    if NDA:OnSpellDataLoaded(arg1) then
+                        if NDA.panel and NDA.panel.root and NDA.panel.root:IsShown() and NDA.panel.onShow then
+                            NDA.panel.onShow()
+                        end
+                        NDA:ScheduleEvaluate()
+                    end
+                elseif success == false then
+                    NDA:OnSpellDataLoadFailed(arg1)
+                end
+            end
+        end
+        return
+    end
+
     if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
         CancelAudioWake()
         cachedPresentation = nil
+        NDA.inPetBattle = false
         NDA:RegisterAddonCompartment()
         specRefreshGeneration = specRefreshGeneration + 1
         ApplySavedLocale(NDA.db)
-        NDA:ActivateSpec(CurrentSpecID())
+        NDA:RetryPendingSpellNames(nil, true)
+        NDA:ActivateSpec(NDA.GetSpecID(), event == "PLAYER_ENTERING_WORLD")
         NDA:ApplyDisplaySettings()
         return
     end
 
     if event == "PLAYER_SPECIALIZATION_CHANGED" then
         if not issecretvalue(arg1) and (arg1 == "player" or arg1 == nil) then StartLiveSpecRefresh() end
+        return
+    end
+
+    if PLAYER_UNIT_EVENTS[event] and event ~= "UNIT_SPELLCAST_SUCCEEDED"
+       and arg1 ~= nil and (issecretvalue(arg1) or arg1 ~= "player") then
         return
     end
 
@@ -3945,6 +4265,10 @@ local function OnEvent(_, event, arg1, ...)
         StartLiveSpecRefresh()
     elseif event == "ADDON_RESTRICTION_STATE_CHANGED" and specReadDegraded then
         StartLiveSpecRefresh()
+    elseif event == "PET_BATTLE_OPENING_START" then
+        NDA.inPetBattle = true
+    elseif event == "PET_BATTLE_OVER" or event == "ZONE_CHANGED_NEW_AREA" then
+        NDA.inPetBattle = false
     elseif event == "PLAYER_DEAD" then
         NDA:CancelEvaluate()
         NDA:StopTestMode(true)
@@ -3965,8 +4289,9 @@ local function OnEvent(_, event, arg1, ...)
     end
     if event == "SPELL_UPDATE_COOLDOWN" then
         NDA:EvaluateCurrentSpec(true)
+    else
+        NDA:ScheduleEvaluate()
     end
-    NDA:ScheduleEvaluate()
 
     if started then
         NDADiag:Log("perf", "event=%s spec=%s ms=%.3f", event,
@@ -3976,7 +4301,9 @@ end
 
 eventFrame:SetScript("OnEvent", OnEvent)
 for event in pairs(CORE_EVENTS) do
-    if event == "ADDON_RESTRICTION_STATE_CHANGED" then
+    if PLAYER_UNIT_EVENTS[event] and eventFrame.RegisterUnitEvent then
+        pcall(eventFrame.RegisterUnitEvent, eventFrame, event, "player")
+    elseif event == "ADDON_RESTRICTION_STATE_CHANGED" then
         -- Older interfaces listed in the TOC do not know this 12.1 event.
         pcall(eventFrame.RegisterEvent, eventFrame, event)
     else
