@@ -5,7 +5,7 @@ if type(NDA) ~= "table" or type(NDA.Forever) ~= "table" or projectID == nil or p
 local function MortalStrike(yOffset, rank)
     return { key = "mortalStrike", label = "%s", spellFallback = "Mortal Strike", text = "%s READY",
         textSpellFallback = "MORTAL STRIKE", type = "cooldown", spellIDs = { 12294, 21551, 21552, 21553 },
-        cooldown = 6, soundFile = "warrior_mortal_strike.ogg", defaultColor = { r = 0.918, g = 0.310, b = 0.541 },
+        cooldown = 6, soundEnabled = false, soundFile = "warrior_mortal_strike.ogg", defaultColor = { r = 0.918, g = 0.310, b = 0.541 },
         yOffset = yOffset, priority = NDA.VOICE_PRIO_LOW, rank = rank,
         requires = { node = 105941, entry = 130671 } }
 end
@@ -13,7 +13,7 @@ end
 local function Bloodthirst(yOffset, rank)
     return { key = "bloodthirst", label = "%s", spellFallback = "Bloodthirst", text = "%s READY",
         textSpellFallback = "BLOODTHIRST", type = "cooldown", spellIDs = { 23881, 23892, 23893, 23894 },
-        cooldown = 6, soundFile = "warrior_bloodthirst.ogg", defaultColor = { r = 0.898, g = 0.267, b = 0.451 },
+        cooldown = 6, soundEnabled = false, soundFile = "warrior_bloodthirst.ogg", defaultColor = { r = 0.898, g = 0.267, b = 0.451 },
         yOffset = yOffset, priority = NDA.VOICE_PRIO_LOW, rank = rank,
         requires = { node = 105930, entry = 130660 } }
 end
@@ -52,7 +52,7 @@ end
 local function Whirlwind(yOffset, rank)
     return { key = "whirlwind", label = "%s", spellFallback = "Whirlwind", text = "%s READY",
         textSpellFallback = "WHIRLWIND", type = "cooldown", spellIDs = { 1680 }, cooldown = 10,
-        soundFile = "warrior_whirlwind.ogg", defaultColor = { r = 0.686, g = 0.451, b = 0.949 },
+        soundFile = "warrior_whirlwind.ogg", defaultColor = { r = 0.310, g = 0.839, b = 1.000 },
         yOffset = yOffset, priority = NDA.VOICE_PRIO_NORMAL, rank = rank,
         requires = { node = 105977, entry = 130707 } }
 end
@@ -61,7 +61,7 @@ local function Execute(yOffset, rank)
     return { key = "execute", label = "%s", spellFallback = "Execute", text = "%s READY",
         textSpellFallback = "EXECUTE", type = "usable", spellIDs = { 5308, 20658, 20660, 20661, 20662 },
         soundFile = "warrior_execute.ogg", defaultColor = { r = 1.000, g = 0.639, b = 0.169 },
-        yOffset = yOffset, priority = NDA.VOICE_PRIO_LOW, rank = rank,
+        yOffset = yOffset, priority = NDA.VOICE_PRIO_NORMAL, rank = rank,
         requires = { node = 105932, entry = 130662 } }
 end
 
@@ -69,27 +69,36 @@ local function SweepingStrikes(yOffset, rank)
     return { key = "sweepingStrikes", label = "%s", spellFallback = "Sweeping Strikes", text = "%s READY",
         textSpellFallback = "SWEEPING STRIKES", type = "cooldown", spellIDs = { 12292 }, cooldown = 30,
         enabled = false, soundFile = "warrior_sweeping_strikes.ogg", defaultColor = { r = 0.749, g = 0.949, b = 0.259 },
-        yOffset = yOffset, priority = NDA.VOICE_PRIO_NORMAL, rank = rank,
+        yOffset = yOffset, priority = NDA.VOICE_PRIO_HIGH, rank = rank,
         requires = { node = 105945, entry = 130675 } }
+end
+
+local function RecklessSwings(yOffset, rank)
+    return { key = "recklessSwings", label = "%s", spellFallback = "Reckless Swings", text = "%s READY",
+        textSpellFallback = "RECKLESS SWINGS", type = "cooldown", spellIDs = { 1329555 }, cooldown = 15,
+        defaultSound = "Ping", soundFile = "Ping.ogg", defaultColor = { r = 1.000, g = 0.420, b = 0.280 },
+        yOffset = yOffset, priority = NDA.VOICE_PRIO_NORMAL, rank = rank,
+        requires = { node = 113636, entry = 141298 } }
 end
 
 NDA.Forever.RegisterClass({ class = "WARRIOR", soundPrefix = "Warrior", modules = {
     { key = "FOREVER_WARRIOR_ARMS", specID = 1600191, name = "Arms", mainTabs = { 11650 }, alerts = {
-        Whirlwind(75, 7),
-        Overpower(50, 4),
-        MortalStrike(25, 6),
+        Whirlwind(84, 7),
+        Overpower(56, 4),
+        MortalStrike(28, 6),
         SpearingStrike(0, 1),
-        Slam(-25, 2),
-        Execute(-50, 5),
-        SweepingStrikes(-75, 3),
+        Slam(-28, 2),
+        Execute(-56, 5),
+        SweepingStrikes(-84, 3),
     } },
     { key = "FOREVER_WARRIOR_FURY", specID = 1600192, name = "Fury", mainTabs = { 11657 }, alerts = {
-        Overpower(75, 4),
-        Bloodthirst(50, 5),
-        Whirlwind(25, 2),
+        Overpower(84, 4),
+        Bloodthirst(56, 5),
+        Whirlwind(28, 2),
         SpearingStrike(0, 1),
-        Slam(-25, 6),
-        Execute(-50, 3),
-        SweepingStrikes(-75, 7),
+        Slam(-28, 6),
+        Execute(-56, 3),
+        SweepingStrikes(-84, 7),
+        RecklessSwings(-112, 8),
     } },
 } })

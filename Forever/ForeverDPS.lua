@@ -35,6 +35,8 @@ local ALERT_FIELDS = {
     spellFallback = true, textSpellFallback = true, defaultColor = true, yOffset = true, priority = true,
     rank = true, enabled = true, soundEnabled = true, soundFile = true, defaultSound = true,
     defaultSoundName = true, noTest = true, noSound = true, chargePhaseSpellIDs = true,
+    requireLivingPet = true, exclusiveGroup = true, oocOnly = true, enchantSlots = true,
+    overrideBaseSpellID = true, suppressedOverrideSpellIDs = true,
     requires = true, baseline = true, form = true, comboTarget = true,
 }
 local FORMS = { cat = true }
@@ -65,7 +67,91 @@ local function Log(fmt, ...)
     if logger then pcall(logger.Log, logger, "forever", fmt, ...) end
 end
 
--- Cat Form: power type 3 is Energy. Cached on form events; unreadable is nil.
+-- E17: Forever OOC pre-pull weapon enchant reminder using C_PaperDollInfo directly
+-- (INVSLOT_MAINHAND = 16, INVSLOT_OFFHAND = 17). Never calls deprecated GetWeaponEnchantInfo.
+-- TemporaryItemEnchantInfo fields: hasExpirationTime (bool), remainingTimeMs (number), enchantID (number).
+local ITEM_CLASS_WEAPON = 2
+
+local function ReadSlotEnchant(slot)
+    local paperDoll = rawget(_G, "C_PaperDollInfo")
+    if type(paperDoll) ~= "table" then return nil end
+    local okFn, getInfo = pcall(function() return paperDoll.GetTemporaryEnchantmentInfo end)
+    if not okFn or type(getInfo) ~= "function" then return nil end
+    local ok, info = pcall(getInfo, slot)
+    if not ok or IsSecret(info) then return nil end
+    if info == nil then return false end
+    if type(info) ~= "table" then return nil end
+    local okHasExp, hasExp = pcall(function() return info.hasExpirationTime end)
+    if not okHasExp or IsSecret(hasExp) then return nil end
+    if hasExp == true then
+        local okRem, rem = pcall(function() return info.remainingTimeMs end)
+        if not okRem or IsSecret(rem) or type(rem) ~= "number" or rem ~= rem then return nil end
+        return rem > 0
+    end
+    if hasExp == false then
+        local okId, enchId = pcall(function() return info.enchantID end)
+        if not okId or IsSecret(enchId) or type(enchId) ~= "number" or enchId ~= enchId then return nil end
+        return enchId > 0
+    end
+    -- Missing or non-boolean hasExpirationTime: read explicit remainingTimeMs if present,
+    -- otherwise return nil (UNKNOWN) instead of assuming an enchant is active.
+    local okRem, rem = pcall(function() return info.remainingTimeMs end)
+    if okRem and not IsSecret(rem) and type(rem) == "number" and rem == rem then
+        return rem > 0
+    end
+    return nil
+end
+
+local function IsWeaponItem(itemID)
+    local itemApi = rawget(_G, "C_Item")
+    if type(itemApi) ~= "table" then return nil end
+    local okFn, getInstant = pcall(function() return itemApi.GetItemInfoInstant end)
+    if not okFn or type(getInstant) ~= "function" then return nil end
+    local ok, _, _, _, _, _, classID = pcall(getInstant, itemID)
+    if not ok or IsSecret(classID) or type(classID) ~= "number" then return nil end
+    return classID == ITEM_CLASS_WEAPON
+end
+
+local function HasEquippedSlotItem(slot)
+    if slot == 17 then
+        local paperDoll = rawget(_G, "C_PaperDollInfo")
+        if type(paperDoll) == "table" then
+            local okFn, offhandHasWeapon = pcall(function() return paperDoll.OffhandHasWeapon end)
+            if okFn and type(offhandHasWeapon) == "function" then
+                local ok, hasWeapon = pcall(offhandHasWeapon)
+                if not ok or IsSecret(hasWeapon) or type(hasWeapon) ~= "boolean" then return nil end
+                return hasWeapon
+            end
+        end
+    end
+    local getItem = rawget(_G, "GetInventoryItemID")
+    if type(getItem) ~= "function" then return slot == 16 end
+    local ok, itemID = pcall(getItem, "player", slot)
+    if not ok or IsSecret(itemID) then return nil end
+    if type(itemID) ~= "number" or itemID <= 0 then return false end
+    if slot == 17 then
+        local isWeapon = IsWeaponItem(itemID)
+        if isWeapon ~= nil then return isWeapon end
+    end
+    return true
+end
+
+function Forever.ReadMissingWeaponEnchant(alert)
+    local slots = (alert and alert.enchantSlots) or { 16, 17 }
+    local sawUnknown = false
+    for _, slot in ipairs(slots) do
+        local equipped = HasEquippedSlotItem(slot)
+        if equipped == nil then
+            sawUnknown = true
+        elseif equipped == true then
+            local hasEnchant = ReadSlotEnchant(slot)
+            if hasEnchant == false then return true end
+            if hasEnchant == nil then sawUnknown = true end
+        end
+    end
+    if sawUnknown then return nil end
+    return false
+end
 local catForm, catRead = nil, false
 
 local function ReadCatForm()
@@ -84,12 +170,14 @@ function Forever.CatForm()
     return catForm
 end
 
--- Combo points live on the target. true only when readable and at the live cap.
-function Forever.ComboAtCap()
+-- Combo points live on the target. true only when readable and at the live cap
+-- (minus optional 1-point cap buffer when configured).
+function Forever.ComboAtCap(buffer)
     local points = ReadNumber(GetComboPoints, "player", "target")
     local maximum = ReadNumber(UnitPowerMax, "player", COMBO_POWER_TYPE)
     if points == nil or maximum == nil or maximum <= 0 then return nil end
-    return points >= maximum
+    local offset = buffer == 1 and 1 or 0
+    return points >= math.max(1, maximum - offset)
 end
 
 local function RequirementState(req)
@@ -232,13 +320,14 @@ local function ValidateDefinition(def)
         if mod.extraEvents ~= nil and not IsArray(mod.extraEvents) then Fail(path, "extraEvents must be a list") end
         if not IsArray(mod.alerts) then Fail(path, "alerts must be a non-empty list") end
         local watch, rawKeys = {}, {}
-        local hasCombo, hasForm = false, false
+        local hasCombo, hasForm, hasEnchant = false, false, false
         for i, alert in ipairs(mod.alerts) do
             ValidateAlert(class, path .. "/alert[" .. i .. "]", alert, watch, rawKeys)
             hasCombo = hasCombo or alert.comboTarget == true
             hasForm = hasForm or alert.form ~= nil
+            hasEnchant = hasEnchant or alert.type == "weapon-enchant"
         end
-        plans[#plans + 1] = { def = mod, watch = watch, hasCombo = hasCombo, hasForm = hasForm }
+        plans[#plans + 1] = { def = mod, watch = watch, hasCombo = hasCombo, hasForm = hasForm, hasEnchant = hasEnchant }
     end
     return plans
 end
@@ -283,7 +372,7 @@ local function WrapModule(module, plan)
         local kept, combo, comboRead = {}, nil, false
         for _, key in ipairs(active) do
             if comboKeys[key] then
-                if not comboRead then combo, comboRead = Forever.ComboAtCap(), true end
+                if not comboRead then combo, comboRead = Forever.ComboAtCap(db and db.resourceCapBuffer), true end
                 if combo == true then
                     kept[#kept + 1] = key
                 elseif combo == nil then
@@ -436,6 +525,10 @@ function Forever.RegisterClass(def)
         local mod = plan.def
         local events = CopyList(mod.extraEvents)
         if plan.hasCombo then events[#events + 1] = "COMBO_TARGET_CHANGED" end
+        if plan.hasEnchant then
+            events[#events + 1] = "WEAPON_ENCHANT_CHANGED"
+            events[#events + 1] = "UNIT_INVENTORY_CHANGED"
+        end
         local cfg = {
             class = class, specID = mod.specID, specName = mod.name, soundPrefix = def.soundPrefix,
             alerts = mod.alerts, extraEvents = #events > 0 and events or nil,

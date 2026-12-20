@@ -8,6 +8,7 @@ if not NDA then return end
 local issecretvalue = issecretvalue or function() return false end
 local canaccessvalue = canaccessvalue or function() return true end
 local SAFE_POWER_TYPES = { [4] = true, [5] = true, [7] = true, [9] = true, [12] = true, [16] = true, [19] = true }
+local CAP_BUFFER_POWER_TYPES = { [4] = true, [7] = true, [9] = true, [12] = true, [19] = true }
 
 local function IsAccessible(value)
     if issecretvalue(value) or value == nil then return false end
@@ -119,13 +120,17 @@ end
 -- prerequisite still gates the alert; it is never substituted as a cooldown ID.
 -- Resolve only documented family overrides, deduplicate shared identities, and
 -- require every remaining known member (not an any-ready OR).
-local function ObservedSpellIDs(spellIDs, chargePhaseSpellIDs)
-    local ids, seen, family = {}, {}, {}
-    local unknown = false
+local function ObservedSpellIDs(spellIDs, chargePhaseSpellIDs, suppressedOverrideSpellIDs)
+    local ids, seen, family, suppressedSet = {}, {}, {}, nil
+    local unknown, suppressed = false, false
     for _, id in ipairs(spellIDs) do family[id] = true end
     -- Explicit shared-charge phases extend only the resolution domain. They
     -- neither grant availability nor OR together independent ready samples.
     for _, id in ipairs(chargePhaseSpellIDs or {}) do family[id] = true end
+    if suppressedOverrideSpellIDs then
+        suppressedSet = {}
+        for _, id in ipairs(suppressedOverrideSpellIDs) do suppressedSet[id] = true end
+    end
     for _, id in ipairs(spellIDs) do
         local known = IsKnownSpell(id)
         if known == nil then unknown = true end
@@ -134,7 +139,10 @@ local function ObservedSpellIDs(spellIDs, chargePhaseSpellIDs)
             if C_Spell and type(C_Spell.GetOverrideSpell) == "function" then
                 local ok, override = pcall(C_Spell.GetOverrideSpell, id)
                 override = ok and SafeNumber(override) or nil
-                if not override or override <= 0 or override % 1 ~= 0 or not family[override] then
+                if override and suppressedSet and suppressedSet[override] then
+                    suppressed = true
+                    resolved = nil
+                elseif not override or override <= 0 or override % 1 ~= 0 or not family[override] then
                     unknown = true
                     resolved = nil
                 else
@@ -146,7 +154,10 @@ local function ObservedSpellIDs(spellIDs, chargePhaseSpellIDs)
             end
         end
     end
-    return ids, unknown or #ids == 0
+    if suppressed and #ids == 0 and not unknown then
+        return ids, false, true
+    end
+    return ids, unknown or #ids == 0, false
 end
 
 local function IsSpellUsableSafe(spellID)
@@ -154,6 +165,23 @@ local function IsSpellUsableSafe(spellID)
     local ok, usable = pcall(C_Spell.IsSpellUsable, spellID)
     if not ok then return nil end
     return SafeBoolean(usable)
+end
+
+local function ReadOverrideActive(alert)
+    if not C_Spell or type(C_Spell.GetOverrideSpell) ~= "function" then return nil end
+    local ok, override = pcall(C_Spell.GetOverrideSpell, alert.overrideBaseSpellID)
+    override = ok and SafeNumber(override) or nil
+    if not override or override <= 0 or override % 1 ~= 0 then return nil end
+    for _, id in ipairs(alert.spellIDs) do
+        if override == id then
+            if alert.usable then
+                local usable = IsSpellUsableSafe(override)
+                return usable
+            end
+            return true
+        end
+    end
+    return false
 end
 
 -- A "usable" check against a replacement family must test whichever member the
@@ -285,6 +313,7 @@ function CT:CreateSet(alerts)
                 key = alert.key, mode = alert.type == "charge-cap" and "charge-cap" or "spell-ready",
                 spellIDs = alert.spellIDs, castSpellIDs = castIDs, baseDuration = alert.cooldown or alert.recharge,
                 chargePhaseSpellIDs = alert.chargePhaseSpellIDs,
+                suppressedOverrideSpellIDs = alert.suppressedOverrideSpellIDs,
                 readyAt = 0, available = false, known = false, set = set,
             }
             set.trackers[alert.key] = tracker
@@ -386,6 +415,17 @@ local function ReadPlayerDead()
     return ReadBooleanCall(UnitIsDeadOrGhost, "player")
 end
 
+local function ReadLivingPet()
+    local exists = ReadBooleanCall(UnitExists, "pet")
+    if exists == false then return false end
+    if exists ~= true then return nil end
+    local dead = ReadBooleanCall(UnitIsDead, "pet")
+    if dead == true then return false end
+    if dead ~= false then return nil end
+    return true
+end
+NDA.ReadLivingPet = ReadLivingPet
+
 local function ReadPetBattleSuppression()
     local petBattles = rawget(_G, "C_PetBattles")
     if type(petBattles) ~= "table" then return false end
@@ -432,10 +472,22 @@ local function ReadOOCTravelSuppression()
     return false
 end
 
+local function ReadTownSuppression()
+    if type(IsResting) ~= "function" then return false end
+    return ReadBooleanCall(IsResting)
+end
+
 function CT:Seed(tracker, cooldownEvent, cooldownOnly, chargeEvent)
     if not tracker or tracker.available ~= true then return false end
     local ready, chosen, expiry
-    local spellIDs, unknown = ObservedSpellIDs(tracker.spellIDs, tracker.chargePhaseSpellIDs)
+    local spellIDs, unknown, suppressedOverride = ObservedSpellIDs(
+        tracker.spellIDs, tracker.chargePhaseSpellIDs, tracker.suppressedOverrideSpellIDs)
+    if suppressedOverride then
+        tracker.ready = false
+        tracker.known = true
+        tracker.resolvedSpellIDs = spellIDs
+        return true
+    end
     local readyProof, cooldownSamples = {}, {}
     local previousCharges = tracker.chargeSamples
     cooldownOnly = cooldownOnly or cooldownEvent == true
@@ -677,6 +729,8 @@ local MODULE_EVENTS = {
     "PLAYER_CONTROL_LOST",
     "PLAYER_CONTROL_GAINED",
     "ZONE_CHANGED_NEW_AREA",
+    "PLAYER_UPDATE_RESTING",
+    "GROUP_ROSTER_UPDATE",
     "PET_BATTLE_OPENING_START",
     "PET_BATTLE_OVER",
     "UNIT_FLAGS",
@@ -684,13 +738,25 @@ local MODULE_EVENTS = {
     "SPELL_UPDATE_COOLDOWN",
     "SPELL_UPDATE_CHARGES",
     "SPELL_UPDATE_USABLE",
+    "ACTIONBAR_SLOT_CHANGED",
     "PLAYER_TARGET_CHANGED",
-    "UNIT_POWER_UPDATE",
-    "UNIT_MAXPOWER",
-    "RUNE_POWER_UPDATE",
     "TRAIT_CONFIG_UPDATED",
     "PLAYER_TALENT_UPDATE",
     "SPELLS_CHANGED",
+}
+
+local RESOURCE_EVENTS = {
+    "UNIT_POWER_UPDATE",
+    "UNIT_MAXPOWER",
+}
+
+local RUNE_EVENTS = {
+    "RUNE_POWER_UPDATE",
+}
+
+local PET_LIFE_EVENTS = {
+    "UNIT_PET",
+    "UNIT_HEALTH",
 }
 
 local function CopyArray(source)
@@ -742,6 +808,9 @@ local function ValidateAlert(specKey, alert, seenKeys, seenRanks)
 
     assert(alert.hasteScaled == nil and alert.castDurations == nil,
         specKey .. "/" .. alert.key .. " uses retired prediction metadata")
+    assert(alert.exclusiveGroup == nil
+        or (type(alert.exclusiveGroup) == "string" and alert.exclusiveGroup ~= ""),
+        specKey .. "/" .. alert.key .. " has invalid exclusiveGroup")
     local alertType = alert.type
     if alert.chargePhaseSpellIDs then
         assert(alertType == "charge-cap" and alert.spellID and not alert.spellIDs,
@@ -756,15 +825,21 @@ local function ValidateAlert(specKey, alert, seenKeys, seenRanks)
         end
     end
     assert(alertType == "cooldown" or alertType == "charge-cap" or alertType == "resource-cap"
-        or alertType == "resource-threshold" or alertType == "usable",
+        or alertType == "resource-threshold" or alertType == "usable"
+        or alertType == "override-active" or alertType == "weapon-enchant",
         specKey .. "/" .. alert.key .. " has invalid type")
 
-    if alertType == "cooldown" or alertType == "charge-cap" or alertType == "usable" then
+    if alertType == "cooldown" or alertType == "charge-cap" or alertType == "usable" or alertType == "override-active" then
         assert(alert.spellID or (alert.spellIDs and alert.spellIDs[1]), specKey .. "/" .. alert.key .. " has no spell ID")
         for _, spellID in ipairs(alert.spellIDs or { alert.spellID }) do
             assert(type(spellID) == "number" and spellID > 0,
                 specKey .. "/" .. alert.key .. " has an invalid spell ID")
         end
+    end
+    if alertType == "override-active" then
+        assert(type(alert.overrideBaseSpellID) == "number" and alert.overrideBaseSpellID > 0
+            and alert.overrideBaseSpellID % 1 == 0,
+            specKey .. "/" .. alert.key .. " override-active requires a positive integer overrideBaseSpellID")
     end
     for _, spellID in ipairs(alert.excludeKnownSpellIDs or {}) do
         assert(type(spellID) == "number" and spellID > 0,
@@ -778,7 +853,7 @@ local function ValidateAlert(specKey, alert, seenKeys, seenRanks)
             specKey .. "/" .. alert.key .. " recharge must be in (0, 60]")
     elseif alertType == "resource-cap" or alertType == "resource-threshold" then
         assert(type(alert.powerType) == "number" and (SAFE_POWER_TYPES[alert.powerType]
-            or (specKey == "SHAMAN_ELEMENTAL" and alertType == "resource-cap" and alert.powerType == 11)),
+            or (specKey == "SHAMAN_ELEMENTAL" and alert.powerType == 11)),
             specKey .. "/" .. alert.key .. " power type is unsupported")
     end
     if alertType == "resource-threshold" then
@@ -842,7 +917,9 @@ function NDA:RegisterRotationSpec(specKey, config)
         alert.spellIDs = CopyArray(source.spellIDs or { source.spellID })
         alert.spellID = source.spellID or alert.spellIDs[1]
         alert.castSpellIDs = CopyArray(source.castSpellIDs or alert.spellIDs)
-        alert.knownSpellIDs = CopyArray(source.knownSpellIDs or alert.spellIDs)
+        alert.knownSpellIDs = CopyArray(source.knownSpellIDs
+            or (source.type == "override-active" and { source.overrideBaseSpellID })
+            or alert.spellIDs)
         alert.defaultSound = source.defaultSound
             or (config.soundPrefix .. ": " .. (source.cue or source.spellFallback or alert.label))
         alert.soundDisplayFallback = source.cue or source.spellFallback or source.label
@@ -862,6 +939,42 @@ function NDA:RegisterRotationSpec(specKey, config)
     local events = CopyArray(MODULE_EVENTS)
     local seenEvents = {}
     for _, event in ipairs(events) do seenEvents[event] = true end
+    local hasLivingPetAlert = false
+    local hasOOCOnlyAlert = false
+    local hasResourceAlert = false
+    local hasRuneAlert = false
+    for _, alert in ipairs(alerts) do
+        if alert.requireLivingPet == true then hasLivingPetAlert = true end
+        if alert.oocOnly == true or alert.type == "weapon-enchant" then hasOOCOnlyAlert = true end
+        if alert.type == "resource-cap" or alert.type == "resource-threshold" then
+            hasResourceAlert = true
+            if alert.powerType == 5 then hasRuneAlert = true end
+        end
+    end
+    if hasResourceAlert then
+        for _, powerEvent in ipairs(RESOURCE_EVENTS) do
+            if not seenEvents[powerEvent] then
+                events[#events + 1] = powerEvent
+                seenEvents[powerEvent] = true
+            end
+        end
+    end
+    if hasRuneAlert then
+        for _, runeEvent in ipairs(RUNE_EVENTS) do
+            if not seenEvents[runeEvent] then
+                events[#events + 1] = runeEvent
+                seenEvents[runeEvent] = true
+            end
+        end
+    end
+    if hasLivingPetAlert then
+        for _, petEvent in ipairs(PET_LIFE_EVENTS) do
+            if not seenEvents[petEvent] then
+                events[#events + 1] = petEvent
+                seenEvents[petEvent] = true
+            end
+        end
+    end
     for _, event in ipairs(config.extraEvents or {}) do
         assert(type(event) == "string" and event ~= "", specKey .. " has an invalid extra event")
         if not seenEvents[event] then
@@ -878,6 +991,8 @@ function NDA:RegisterRotationSpec(specKey, config)
         defaults = defaults,
         state = { active = false, availability = {} },
         events = events,
+        hasLivingPetAlert = hasLivingPetAlert,
+        hasOOCOnlyAlert = hasOOCOnlyAlert,
         slashCommands = slashCommands,
         CanPlayAlertSound = config.CanPlayAlertSound,
         OnAlertSoundPlayed = config.OnAlertSoundPlayed,
@@ -887,7 +1002,7 @@ function NDA:RegisterRotationSpec(specKey, config)
     function module:RefreshAvailability()
         for _, alert in ipairs(self.alerts) do
             local available = true
-            if alert.type == "cooldown" or alert.type == "charge-cap" or alert.type == "usable" then
+            if alert.type == "cooldown" or alert.type == "charge-cap" or alert.type == "usable" or alert.type == "override-active" then
                 available = AnyKnownSpell(alert.knownSpellIDs)
                 if available == true and alert.excludeKnownSpellIDs then
                     local excluded = AnyKnownSpell(alert.excludeKnownSpellIDs)
@@ -991,7 +1106,7 @@ function NDA:RegisterRotationSpec(specKey, config)
             for _, alert in ipairs(self.alerts) do self.state.unknown[alert.key] = true end
             return active
         end
-        if combat ~= true and db.combatOnly ~= false then return active end
+        if combat ~= true and db.combatOnly ~= false and not self.hasOOCOnlyAlert then return active end
         local dead = ReadPlayerDead()
         if dead ~= false then
             CT:DeactivateSet(self.trackers)
@@ -1001,6 +1116,9 @@ function NDA:RegisterRotationSpec(specKey, config)
             return active
         end
         local suppressed = ReadVehicleOrOverrideSuppression()
+        if suppressed == false and db.disableInTown == true then
+            suppressed = ReadTownSuppression()
+        end
         if suppressed == false and combat ~= true then
             suppressed = ReadOOCTravelSuppression()
         end
@@ -1012,32 +1130,82 @@ function NDA:RegisterRotationSpec(specKey, config)
         end
         if NDA.activeModule == self and CT.activeSet ~= self.trackers then CT:ActivateSet(self.trackers) end
 
-        for _, alert in ipairs(self.alerts) do
-            if db[alert.key .. "Enabled"] ~= false and self.state.availability[alert.key] == true then
+        local livingPet, livingPetRead = nil, false
+        local groupWinners = nil
+        for alertIndex, alert in ipairs(self.alerts) do
+            local isOOCOnly = alert.oocOnly == true or alert.type == "weapon-enchant"
+            local phaseAllowed = (isOOCOnly and combat == false)
+                or (not isOOCOnly and (combat == true or db.combatOnly == false))
+            if phaseAllowed and db[alert.key .. "Enabled"] ~= false and self.state.availability[alert.key] == true then
                 local show = false
-                if alert.type == "cooldown" or alert.type == "charge-cap" then
-                    show = CT:IsReady(self.trackers.trackers[alert.key])
-                    if show and alert.usable then
-                        show = UsableForAlert(alert)
+                if alert.requireLivingPet == true then
+                    if not livingPetRead then
+                        livingPet = ReadLivingPet()
+                        livingPetRead = true
                     end
-                elseif alert.type == "resource-cap" then
-                    local current, maximum = ReadPlayerPower(alert.powerType)
-                    if current ~= nil and maximum ~= nil then show = current >= maximum else show = nil end
-                elseif alert.type == "resource-threshold" then
-                    local current, maximum = ReadPlayerPower(alert.powerType)
-                    local threshold = alert.threshold
-                    if alert.belowMax and maximum ~= nil then
-                        threshold = math.max(1, maximum - alert.belowMax)
+                    if livingPet == nil then
+                        self.state.unknown[alert.key] = true
                     end
-                    if current ~= nil and threshold ~= nil then show = current >= threshold else show = nil end
-                elseif alert.type == "usable" then
-                    show = UsableForAlert(alert)
                 end
-                if show == nil then self.state.unknown[alert.key] = true end
-                if show == true then active[#active + 1] = alert.key end
-            elseif db[alert.key .. "Enabled"] ~= false and self.state.availability[alert.key] == nil then
+                if alert.requireLivingPet ~= true or livingPet == true then
+                    if alert.type == "cooldown" or alert.type == "charge-cap" then
+                        show = CT:IsReady(self.trackers.trackers[alert.key])
+                        if show and alert.usable then
+                            show = UsableForAlert(alert)
+                        end
+                    elseif alert.type == "resource-cap" then
+                        local current, maximum = ReadPlayerPower(alert.powerType)
+                        if current ~= nil and maximum ~= nil then
+                            local buffer = (CAP_BUFFER_POWER_TYPES[alert.powerType] and db.resourceCapBuffer == 1) and 1 or 0
+                            show = current >= math.max(1, maximum - buffer)
+                        else
+                            show = nil
+                        end
+                    elseif alert.type == "resource-threshold" then
+                        local current, maximum = ReadPlayerPower(alert.powerType)
+                        local threshold = alert.threshold
+                        if alert.belowMax and maximum ~= nil then
+                            threshold = math.max(1, maximum - alert.belowMax)
+                        end
+                        if current ~= nil and threshold ~= nil then show = current >= threshold else show = nil end
+                    elseif alert.type == "usable" then
+                        show = UsableForAlert(alert)
+                    elseif alert.type == "override-active" then
+                        show = ReadOverrideActive(alert)
+                    elseif alert.type == "weapon-enchant" then
+                        local reader = NDA.Forever and NDA.Forever.ReadMissingWeaponEnchant
+                        show = type(reader) == "function" and reader(alert) or nil
+                    end
+                    if show == nil then self.state.unknown[alert.key] = true end
+                    if show == true then
+                        active[#active + 1] = alert.key
+                        if alert.exclusiveGroup then
+                            groupWinners = groupWinners or {}
+                            local winner = groupWinners[alert.exclusiveGroup]
+                            local rank = alert.rank or (1000 + alertIndex)
+                            if not winner or rank < winner.rank then
+                                groupWinners[alert.exclusiveGroup] = { key = alert.key, rank = rank }
+                            end
+                        end
+                    end
+                end
+            elseif phaseAllowed and db[alert.key .. "Enabled"] ~= false and self.state.availability[alert.key] == nil then
                 self.state.unknown[alert.key] = true
             end
+        end
+        if groupWinners then
+            local alertByKey = {}
+            for _, alert in ipairs(self.alerts) do
+                if alert.exclusiveGroup then alertByKey[alert.key] = alert.exclusiveGroup end
+            end
+            local filtered = {}
+            for _, key in ipairs(active) do
+                local group = alertByKey[key]
+                if not group or (groupWinners[group] and groupWinners[group].key == key) then
+                    filtered[#filtered + 1] = key
+                end
+            end
+            active = filtered
         end
         CT:Reschedule(self.trackers)
         return active
@@ -1049,14 +1217,16 @@ end
 
 function NDA:MigrateProfile(profile)
     if type(profile) ~= "table" then return end
-    -- Align only the old default anchor. Custom positions and later deliberate
-    -- moves back to 180 survive because this migration runs once per profile.
-    if (profile.ver or 0) < 4 and profile.y == 180
-        and (profile.x or 0) == 0
+    -- Align only untouched old default anchors (v<4 y=180, v<5 y=140). Custom
+    -- positions and later deliberate moves survive because migration runs once.
+    local ver = profile.ver or 0
+    if (profile.x or 0) == 0
         and (profile.point or "CENTER") == "CENTER"
         and (profile.relativePoint or "CENTER") == "CENTER"
         and (profile.relativeTo or "UIParent") == "UIParent" then
-        profile.y = self.CORE_DEFAULTS.y
+        if (ver < 4 and profile.y == 180) or (ver < 5 and profile.y == 140) then
+            profile.y = self.CORE_DEFAULTS.y
+        end
     end
     profile.alertColors = type(profile.alertColors) == "table" and profile.alertColors or {}
     profile.alertOffsets = type(profile.alertOffsets) == "table" and profile.alertOffsets or {}

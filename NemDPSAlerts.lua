@@ -14,7 +14,7 @@ _G.NemDPSAlerts = NemDPSAlerts
 local NDA = NemDPSAlerts
 ns.NDA = NDA
 
-NDA.VERSION = "v12.1.15"
+NDA.VERSION = "v12.1.16"
 NDA.ADDON_NAME = ADDON_NAME
 
 local NDA_ROOT = "Interface\\AddOns\\" .. tostring(ADDON_NAME or "NemDPSAlerts") .. "\\"
@@ -202,6 +202,8 @@ function NDA._UpperUTF8(s)
                 out[#out + 1] = schar(0xC7, 0xB6)
             elseif b2 == 0x9A then
                 out[#out + 1] = schar(0xC8, 0xBD)
+            elseif b2 == 0x9B then
+                out[#out + 1] = schar(0xEA, 0x9F, 0x9C)
             elseif b2 == 0x9E then
                 out[#out + 1] = schar(0xC8, 0xA0)
             elseif b2 == 0xBF then
@@ -768,9 +770,14 @@ end
 -- Baseline CORE_DEFAULTS
 -------------------------------------------------------------------------------
 local CORE_DEFAULTS = {
-    enabled           = true,
-    combatOnly        = true,
-    voiceEnabled      = true,
+    enabled              = true,
+    combatOnly           = true,
+    voiceEnabled         = true,
+    muteReadyOnPull      = true,
+    disableInTown        = false,
+    muteVoiceInSoloWorld = false,
+    showChargeCapCount   = true,
+    resourceCapBuffer    = 0,
     flash             = true,
     flashStyle        = "pulse",
     fontSize          = 25,
@@ -778,13 +785,13 @@ local CORE_DEFAULTS = {
     fontOutline       = "OUTLINE",
     soundChannel      = "Master",
     x                 = 0,
-    y                 = 140, -- Shared with Pet; collapsed offsets select each addon's row.
+    y                 = 115, -- Below Pet (265) and Tank/Healer (180); pet-class top rows clear Pet bottom (209).
     point             = "CENTER",
     relativePoint     = "CENTER",
     relativeTo        = "UIParent",
     localeOverride    = "auto",
     singleAlertMode   = false,
-    ver               = 4,
+    ver               = 5,
     alertColors       = {},
     alertOffsets      = {},
 }
@@ -841,6 +848,10 @@ local PROFILE_ALERT_SUFFIX_TYPES = {
 -- (SPEC_KEY__alertNameSuffix) with a correctly typed value are preserved so the
 -- settings survive until the module returns. Anything else is still discarded.
 local PROFILE_MAX_ORPHANS = 800
+
+local function IsNamespacedAlertKey(key)
+    return type(key) == "string" and #key <= 100 and key:match("^[A-Z][A-Z0-9_]*__%a[%w]*$") ~= nil
+end
 
 local function OrphanedAlertSuffix(key)
     if not key:find("__", 1, true) then return nil end
@@ -931,6 +942,7 @@ function NDA.SanitizeImportedProfile(input)
         if expected == "number" then
             if not IsFiniteProfileNumber(value) then return false end
             if key == "fontSize" and (value < 1 or value > 100 or value ~= math.floor(value)) then return false end
+            if key == "resourceCapBuffer" and value ~= 0 and value ~= 1 then return false end
             if key == "ver" and (value < 0 or value > CORE_DEFAULTS.ver or value ~= math.floor(value)) then return false end
         elseif expected == "string" then
             if #value > PROFILE_MAX_STRING or value:find("%z") then return false end
@@ -954,8 +966,11 @@ function NDA.SanitizeImportedProfile(input)
             local colors, legacyColors, colorCount = {}, {}, 0
             for alertKey, color in pairs(value) do
                 colorCount = colorCount + 1
-                if colorCount > 256 or (not alertKeys[alertKey] and not legacyDestinations[alertKey])
-                   or type(color) ~= "table" then return nil end
+                local isKnown = alertKeys[alertKey] or legacyDestinations[alertKey]
+                if colorCount > 256 or type(alertKey) ~= "string" or type(color) ~= "table"
+                   or (not isKnown and not IsNamespacedAlertKey(alertKey)) then
+                    return nil
+                end
                 local r, g, b = color.r, color.g, color.b
                 if not IsFiniteProfileNumber(r) or not IsFiniteProfileNumber(g) or not IsFiniteProfileNumber(b)
                    or r < 0 or r > 1 or g < 0 or g > 1 or b < 0 or b > 1 then
@@ -963,7 +978,7 @@ function NDA.SanitizeImportedProfile(input)
                 end
                 if alertKeys[alertKey] then
                     colors[alertKey] = { r = r, g = g, b = b }
-                else
+                elseif legacyDestinations[alertKey] then
                     legacyColors[alertKey] = { r = r, g = g, b = b }
                 end
             end
@@ -980,10 +995,18 @@ function NDA.SanitizeImportedProfile(input)
             local offsets, legacyOffsets, offsetCount = {}, {}, 0
             for alertKey, offset in pairs(value) do
                 offsetCount = offsetCount + 1
-                if offsetCount > 256 or (not alertKeys[alertKey] and not legacyDestinations[alertKey]) then return nil end
+                local isKnown = alertKeys[alertKey] or legacyDestinations[alertKey]
+                if offsetCount > 256 or type(alertKey) ~= "string"
+                   or (not isKnown and not IsNamespacedAlertKey(alertKey)) then
+                    return nil
+                end
                 if not IsFiniteProfileNumber(offset) or offset ~= math.floor(offset)
                    or offset < -ALERT_OFFSET_LIMIT or offset > ALERT_OFFSET_LIMIT then return nil end
-                if alertKeys[alertKey] then offsets[alertKey] = offset else legacyOffsets[alertKey] = offset end
+                if alertKeys[alertKey] then
+                    offsets[alertKey] = offset
+                elseif legacyDestinations[alertKey] then
+                    legacyOffsets[alertKey] = offset
+                end
             end
             for legacyKey, offset in pairs(legacyOffsets) do
                 for _, destination in ipairs(legacyDestinations[legacyKey]) do
@@ -1328,11 +1351,14 @@ function NDA:RegisterSpec(specKey, module)
     for _, alert in ipairs(module.alerts) do
         if alert.defaultSound and alert.soundFile then
             self:RegisterBundledSound(alert.defaultSound, alert.soundFile)
-            TTS_DISPLAY[alert.defaultSound] = {
-                class = module.class,
-                spellID = alert.spellID or (alert.spellIDs and alert.spellIDs[1]),
-                fallback = alert.soundDisplayFallback,
-            }
+            local catalog = soundCatalogByName[alert.defaultSound]
+            if not (catalog and catalog.isGeneric) then
+                TTS_DISPLAY[alert.defaultSound] = {
+                    class = module.class,
+                    spellID = alert.spellID or (alert.spellIDs and alert.spellIDs[1]),
+                    fallback = alert.soundDisplayFallback,
+                }
+            end
         end
     end
 
@@ -1345,6 +1371,19 @@ end
 
 function NDA:IsSpecSupported(specID)
     return self.specIDMap[specID] ~= nil
+end
+
+local lastPetAlive, lastPetAliveKnown = nil, false
+
+local function SyncCachedPetAlive()
+    local readPet = NDA.ReadLivingPet
+    if type(readPet) == "function" then
+        lastPetAlive = readPet()
+        lastPetAliveKnown = true
+    else
+        lastPetAlive = nil
+        lastPetAliveKnown = false
+    end
 end
 
 -- Reconcile only at a lifecycle boundary, or a real event after an unresolved
@@ -1373,6 +1412,8 @@ function NDA:ActivateSpec(specID, forceRefresh)
             end
         end
         if self.RefreshModuleEvents then self:RefreshModuleEvents() end
+        SyncCachedPetAlive()
+        if self.UpdateMoverLayout then self:UpdateMoverLayout() end
         self:EvaluateCurrentSpec()
         return
     end
@@ -1396,6 +1437,8 @@ function NDA:ActivateSpec(specID, forceRefresh)
     end
 
     if self.RefreshModuleEvents then self:RefreshModuleEvents() end
+    SyncCachedPetAlive()
+    if self.UpdateMoverLayout then self:UpdateMoverLayout() end
 
     if self.panel and self.panel.root and self.panel.root:IsShown() and self.panel.onShow then
         self.panel.onShow()
@@ -1466,23 +1509,28 @@ end
 -- Voice Priority Queue Scheduler
 -------------------------------------------------------------------------------
 local voiceQueue = {
-    currentHandle = nil, currentCue = nil, playEndTime = 0,
-    lastStart = -999, lastPlayedTimes = {}, generation = 0,
+    currentHandle = nil, currentCue = nil, currentPriority = 0, pendingPriority = 0,
+    playEndTime = 0, lastStart = -999, lastPlayedTimes = {}, generation = 0,
 }
 local audioTimer, audioWakeAt
 local audioGeneration = 0
 local ReplayPresentation
+local peerReservations = {}
+local peerPendingDeferGen = {}
 
 local function CancelAudioWake()
     audioGeneration = audioGeneration + 1
     if audioTimer then audioTimer:Cancel(); audioTimer = nil end
     audioWakeAt = nil
+    voiceQueue.pendingPriority = 0
 end
 
 local function ScheduleAudioWake(deadline)
     if not deadline or deadline <= GetTime() then return end
     if audioWakeAt and audioWakeAt <= deadline then return end
+    local keepPending = voiceQueue.pendingPriority
     CancelAudioWake()
+    voiceQueue.pendingPriority = keepPending
     audioWakeAt = deadline
     local generation = audioGeneration
     audioTimer = C_Timer.NewTimer(deadline - GetTime(), function()
@@ -1499,6 +1547,7 @@ function NDA:ClearVoiceQueue()
     -- Explicit false/inaccessible results are possible audio, not silence.
     if GetTime() >= voiceQueue.playEndTime then
         voiceQueue.currentHandle, voiceQueue.currentCue = nil, nil
+        voiceQueue.currentPriority = 0
         voiceQueue.playEndTime = 0
     elseif voiceQueue.currentHandle and type(StopSound) == "function" then
         if voiceQueue.stopAttempted then return end
@@ -1513,6 +1562,7 @@ function NDA:ClearVoiceQueue()
             or (result ~= nil and AccessibleOrNil(result) ~= true) then return end
         voiceQueue.currentHandle = nil
         voiceQueue.currentCue = nil
+        voiceQueue.currentPriority = 0
         voiceQueue.playEndTime = 0
     end
     -- Successful-start history survives lifecycle/mode changes.
@@ -1521,6 +1571,7 @@ end
 function NDA:OnVoiceCombatStart()
     -- Combat is not permission to chop a sentence or reset its start guard.
     CancelAudioWake()
+    if self.MarkPrePullReadyAlerts then self:MarkPrePullReadyAlerts() end
 end
 
 function NDA:OnVoiceCombatEnd()
@@ -1539,35 +1590,188 @@ local function PlainAudioNumber(value)
     return value
 end
 
--- Optional, versioned, dynamically queried by Pet. Expose no mutable ownership.
+local function ClampVoicePriority(value)
+    local num = PlainAudioNumber(value)
+    if not num then return VOICE_PRIO_NORMAL end
+    num = math.floor(num)
+    if num < NDA.VOICE_PRIO_LOW then return NDA.VOICE_PRIO_LOW end
+    if num > NDA.VOICE_PRIO_CRITICAL then return NDA.VOICE_PRIO_CRITICAL end
+    return num
+end
+
+local function OptionalPriority(value)
+    local num = PlainAudioNumber(value)
+    if not num or num < 0 or num > NDA.VOICE_PRIO_CRITICAL or num % 1 ~= 0 then return nil end
+    return num
+end
+
+-- Optional, versioned, dynamically queried by sibling alert addons.
+-- Preserves all V1 fields and adds priority, pendingPriority, and addonKey.
 function NDA:GetManagedVoiceStateV1()
     local now = PlainAudioNumber(GetTime()) or 0
     local busyUntil = math.max(PlainAudioNumber(voiceQueue.playEndTime) or 0,
         (PlainAudioNumber(voiceQueue.lastStart) or -999) + VOICE_START_INTERVAL)
-    return { apiMajor = 1, active = busyUntil > now, busyUntil = busyUntil,
-        generation = voiceQueue.generation }
+    local isActive = busyUntil > now
+    local activePrio = (isActive and OptionalPriority(voiceQueue.currentPriority)) or 0
+    local pendingPrio = OptionalPriority(voiceQueue.pendingPriority) or 0
+    return {
+        apiMajor = 1,
+        active = isActive,
+        busyUntil = busyUntil,
+        generation = voiceQueue.generation,
+        priority = activePrio,
+        pendingPriority = pendingPrio,
+        addonKey = "dps",
+    }
 end
 
-local function YieldPetVoice(now)
-    local ok, status = pcall(function()
+local PEER_ADDONS = {
+    { globalName = "NemPetAlerts",    key = "pet",    precedence = 4, isPet = true },
+    { globalName = "NemTankAlerts",   key = "tank",   precedence = 3, isPet = false },
+    { globalName = "NemHealerAlerts", key = "healer", precedence = 2, isPet = false },
+}
+local DPS_VOICE_PRECEDENCE = 1
+local PEER_PENDING_DEFER_SECONDS = 0.15
+local PEER_MAX_BUSY_SECONDS = 10.0
+
+local function ReadPeerVoiceState(peerDef, now)
+    local peer = AccessibleOrNil(rawget(_G, peerDef.globalName))
+    if type(peer) ~= "table" then return nil, false end
+    local method = AccessibleOrNil(rawget(peer, "GetManagedVoiceStateV1"))
+    if type(method) ~= "function" then
+        local hasLegacyYield = peerDef.isPet and type(AccessibleOrNil(rawget(peer, "YieldManagedVoiceToDPSV1"))) == "function"
+        return nil, hasLegacyYield
+    end
+    local ok, state = pcall(method, peer)
+    if not ok then return nil, false end
+    state = AccessibleOrNil(state)
+    if type(state) ~= "table" or getmetatable(state) ~= nil then return nil, false end
+    local major = PlainAudioNumber(rawget(state, "apiMajor"))
+    local active = AccessibleOrNil(rawget(state, "active"))
+    local deadline = PlainAudioNumber(rawget(state, "busyUntil"))
+    local generation = PlainAudioNumber(rawget(state, "generation"))
+    if major ~= 1 or type(active) ~= "boolean" or not deadline or not generation or generation % 1 ~= 0 then
+        return nil, false
+    end
+    local clampedDeadline = math.min(deadline, now + PEER_MAX_BUSY_SECONDS)
+    local res = peerReservations[peerDef.key]
+    if not res or res.owner ~= peer or res.generation ~= generation then
+        res = { owner = peer, generation = generation, deadline = clampedDeadline }
+        peerReservations[peerDef.key] = res
+        peerPendingDeferGen[peerDef.key] = nil
+    end
+    deadline = math.min(clampedDeadline, res.deadline)
+    local priority = OptionalPriority(rawget(state, "priority"))
+    local pendingPriority = OptionalPriority(rawget(state, "pendingPriority")) or 0
+    return {
+        active = active and deadline > now,
+        deadline = deadline,
+        generation = generation,
+        priority = priority,
+        pendingPriority = pendingPriority,
+    }, false
+end
+
+local function CheckPeerVoiceAdmission(now, dpsPriority)
+    local blockDeadline = nil
+    local shouldYieldPet = false
+    for _, peerDef in ipairs(PEER_ADDONS) do
+        local state, hasLegacyYield = ReadPeerVoiceState(peerDef, now)
+        if state then
+            local peerWinsPending = false
+            if state.pendingPriority > 0 then
+                if state.pendingPriority > dpsPriority
+                    or (state.pendingPriority == dpsPriority and peerDef.precedence > DPS_VOICE_PRECEDENCE) then
+                    peerWinsPending = true
+                end
+            end
+            if state.active then
+                if peerDef.isPet then
+                    local canPreemptPet = state.priority ~= nil
+                        and state.priority < NDA.VOICE_PRIO_CRITICAL
+                        and dpsPriority > state.priority
+                        and not peerWinsPending
+                    if canPreemptPet then
+                        shouldYieldPet = true
+                    else
+                        if not blockDeadline or state.deadline > blockDeadline then
+                            blockDeadline = state.deadline
+                        end
+                    end
+                else
+                    if not blockDeadline or state.deadline > blockDeadline then
+                        blockDeadline = state.deadline
+                    end
+                end
+            elseif peerWinsPending then
+                -- Defer at most once per peer generation when the peer has no active clip,
+                -- guaranteeing a bounded one-shot wake with zero polling. Keep the defer
+                -- active across the window so lower-priority candidates on the same frame
+                -- cannot bypass it and steal frame-0 audio.
+                local entry = peerPendingDeferGen[peerDef.key]
+                if not entry or entry.generation ~= state.generation then
+                    local deferUntil = state.deadline > now and state.deadline or (now + PEER_PENDING_DEFER_SECONDS)
+                    entry = { generation = state.generation, untilTime = deferUntil }
+                    peerPendingDeferGen[peerDef.key] = entry
+                    if not blockDeadline or deferUntil > blockDeadline then
+                        blockDeadline = deferUntil
+                    end
+                elseif now < entry.untilTime then
+                    if not blockDeadline or entry.untilTime > blockDeadline then
+                        blockDeadline = entry.untilTime
+                    end
+                end
+            end
+        elseif hasLegacyYield then
+            shouldYieldPet = true
+        end
+    end
+    if blockDeadline then
+        return false, blockDeadline, false
+    end
+    return true, nil, shouldYieldPet
+end
+
+local function YieldPetVoice(now, dpsPriority)
+    local ok, first, second = pcall(function()
         local pet = AccessibleOrNil(_G.NemPetAlerts)
         if type(pet) ~= "table" then return "absent" end
         local method = AccessibleOrNil(pet.YieldManagedVoiceToDPSV1)
         if type(method) ~= "function" then return "absent" end
-        return method(pet)
+        return method(pet, dpsPriority)
     end)
-    status = ok and AccessibleOrNil(status) or nil
-    if status ~= "idle" and status ~= "stopped" and status ~= "absent" then
+    if not ok then
+        NDA.petPossibleTailUntil = now + 10.0
+        NDA.lastPetYieldStatus = "error"
+        return
+    end
+    first = AccessibleOrNil(first)
+    second = AccessibleOrNil(second)
+    local status
+    if type(first) == "boolean" then
+        if type(second) == "string" and second ~= "" then
+            status = second
+        else
+            status = first and "stopped" or "refused"
+        end
+    elseif type(first) == "string" then
+        status = first
+    end
+    if status == "idle" or status == "stopped" or status == "absent" then
+        NDA.lastPetYieldStatus = status
+    elseif type(first) == "boolean" and first == false and type(status) == "string" then
+        -- Priority-aware refusal (e.g. "protected", "higher_priority", "uninterruptible").
+        NDA.petPossibleTailUntil = now + 10.0
+        NDA.lastPetYieldStatus = status
+    else
         -- No stop loop or indefinite veto: a native uninterruptible tail may overlap.
         NDA.petPossibleTailUntil = now + 10.0
         NDA.lastPetYieldStatus = status == "uninterruptible" and status or "error"
-    else
-        NDA.lastPetYieldStatus = status
     end
 end
 
-function NDA:PlaySound(soundName, _priority, cooldownKey, _rank, isCurrent)
-    -- rank/priority describe presentation only; neither bypasses admission.
+function NDA:PlaySound(soundName, priority, cooldownKey, _rank, isCurrent)
+    -- rank/priority describe presentation and cross-addon arbitration; neither bypasses local spacing.
     if type(soundName) ~= "string" or soundName == ""
         or soundName == "None" or soundName == "Mute" then return false end
     soundName = NormalizeSoundName(soundName)
@@ -1581,17 +1785,26 @@ function NDA:PlaySound(soundName, _priority, cooldownKey, _rank, isCurrent)
     local now = GetTime()
     local deadline = SoundAdmissionDeadline(key)
     if now < deadline then return false, deadline end
+    local dpsPriority = ClampVoicePriority(priority)
     local generation, wakeGeneration, state = voiceQueue.generation, audioGeneration, mod.state
-    -- Sole normal cross-addon preemption exception, after every local gate.
-    -- Failed DPS playback may have cut Pet; it never consumes the DPS episode.
-    YieldPetVoice(now)
-    -- Optional sibling code is a reentrant boundary, not an admission lease.
-    -- Recheck cached authority only; never re-query gameplay or call the peer twice.
+    local admitted, peerDeadline, shouldYieldPet = CheckPeerVoiceAdmission(now, dpsPriority)
     if self.db ~= db or self.activeModule ~= mod or mod.state ~= state
         or not db.enabled or not state.active or self.testMode or self.runtimeDead
         or voiceQueue.generation ~= generation or audioGeneration ~= wakeGeneration
         or (soundName:find(":", 1, true) and db.voiceEnabled == false)
         or (isCurrent and not isCurrent()) then return false end
+    if not admitted then return false, peerDeadline end
+    if shouldYieldPet then
+        -- Priority-aware cross-addon preemption after every local & peer gate.
+        YieldPetVoice(now, dpsPriority)
+        -- Optional sibling code is a reentrant boundary, not an admission lease.
+        -- Recheck cached authority only; never re-query gameplay or call the peer twice.
+        if self.db ~= db or self.activeModule ~= mod or mod.state ~= state
+            or not db.enabled or not state.active or self.testMode or self.runtimeDead
+            or voiceQueue.generation ~= generation or audioGeneration ~= wakeGeneration
+            or (soundName:find(":", 1, true) and db.voiceEnabled == false)
+            or (isCurrent and not isCurrent()) then return false end
+    end
     now = GetTime()
     deadline = SoundAdmissionDeadline(key)
     if now < deadline then return false, deadline end
@@ -1602,6 +1815,7 @@ function NDA:PlaySound(soundName, _priority, cooldownKey, _rank, isCurrent)
         or handle == math.huge or handle % 1 ~= 0 then handle = nil end
     voiceQueue.generation = voiceQueue.generation + 1
     voiceQueue.currentHandle, voiceQueue.currentCue = handle, soundName
+    voiceQueue.currentPriority = dpsPriority
     voiceQueue.stopAttempted = false
     voiceQueue.lastStart = now
     voiceQueue.lastPlayedTimes[key] = now
@@ -1631,10 +1845,27 @@ local function NotifyModuleAlertSoundPlayed(mod, alertKey)
     SafeCall("OnAlertSoundPlayed", mod.OnAlertSoundPlayed, mod, alertKey)
 end
 
+local function ShouldMuteSoloWorldVoice(db)
+    if not db or db.muteVoiceInSoloWorld ~= true then return false end
+    if type(IsInInstance) ~= "function" then return false end
+    local okInst, inInstance = pcall(IsInInstance)
+    if not okInst or AccessibleOrNil(inInstance) ~= false then return false end
+    if type(IsInGroup) == "function" then
+        local okGrp, inGroup = pcall(IsInGroup)
+        if not okGrp or AccessibleOrNil(inGroup) ~= false then return false end
+    end
+    if type(IsInRaid) == "function" then
+        local okRaid, inRaid = pcall(IsInRaid)
+        if not okRaid or AccessibleOrNil(inRaid) ~= false then return false end
+    end
+    return true
+end
+
 function NDA:PlayAlertSound(alertKey, rank)
     local db = self.db or CORE_DEFAULTS
     if not db.enabled then return false end
     if self.testMode then return false end
+    if ShouldMuteSoloWorldVoice(db) then return false end
     local now = GetTime and GetTime() or 0
     if now < (self.suppressCueUntil or 0) then return false, self.suppressCueUntil end
     if db[alertKey .. "SoundEnabled"] == false then return false end
@@ -1679,6 +1910,7 @@ end
 -- Display Frame & Scaled Text Banner Engine
 -------------------------------------------------------------------------------
 local displayFrame = nil
+local breathGroup = nil
 local alertRows = {}
 local moverFrame = nil
 local singleAlertDisplayKey = nil
@@ -1686,6 +1918,30 @@ local alertWasActive = {}
 local cachedPresentation
 local suspendedUntil, suspendedTimer
 local presentationGeneration = 0
+
+-- E1: Suppress pull-start audio cascades for ordinary cooldown spells already
+-- provably ready before combat from event-maintained state. Visual banners stay
+-- visible; urgent resource caps and reactive procs (usable) are exempt.
+function NDA:MarkPrePullReadyAlerts()
+    local db = self.db
+    if not db or not db.enabled or db.muteReadyOnPull == false or self.testMode then return end
+    local mod = self.activeModule
+    if not mod or not mod.alerts or not mod.state or not mod.state.active then return end
+    local trackers = mod.trackers and mod.trackers.trackers
+    local availability = mod.state.availability
+    if not trackers or not availability then return end
+    for _, alert in ipairs(mod.alerts) do
+        local isOrdinaryCooldown = (alert.type == "cooldown" or alert.type == "charge-cap")
+            and not alert.usable
+        if isOrdinaryCooldown and db[alert.key .. "Enabled"] ~= false
+            and availability[alert.key] == true then
+            local tracker = trackers[alert.key]
+            if tracker and tracker.known == true and tracker.ready == true then
+                alertWasActive[alert.key] = true
+            end
+        end
+    end
+end
 
 local function CancelSuspendedOwner()
     presentationGeneration = presentationGeneration + 1
@@ -1709,11 +1965,6 @@ local function HasEnabledAlertSound(db, alert)
     soundName = NormalizeSoundName(soundName)
     return soundName ~= "" and soundName ~= "None" and soundName ~= "Mute"
 end
-
-local FLASH_STYLES = {
-    pulse = { from = 1.0, to = 0.15, duration = 0.45 },
-    fade  = { from = 1.0, to = 0.60, duration = 0.80 },
-}
 
 local function ResolveFontPath(fontName)
     local localeOverride = LocaleFontOverride()
@@ -1763,6 +2014,68 @@ local function ResolveAlertY(alertDef)
 end
 NDA.ResolveAlertY = ResolveAlertY
 
+local PET_LANE_SPECS = {
+    HUNTER_BEASTMASTERY = true,
+    HUNTER_MARKSMANSHIP = true,
+    HUNTER_SURVIVAL = true,
+    WARLOCK_AFFLICTION = true,
+    WARLOCK_DEMONOLOGY = true,
+    WARLOCK_DESTRUCTION = true,
+    DK_UNHOLY = true,
+    MAGE_FROST = true,
+    FOREVER_HUNTER = true,
+    FOREVER_WARLOCK = true,
+}
+
+function NDA:UpdateMoverLayout()
+    if not moverFrame then return end
+    local db = self.db or CORE_DEFAULTS
+    local fontSize = db.fontSize or 25
+    local scale = fontSize / 25.0
+    local mod = self.activeModule
+    local minY, maxY, hasRows = 0, 0, false
+    if mod and mod.alerts then
+        if db.singleAlertMode then
+            minY, maxY = 0, 0
+        else
+            for _, alert in ipairs(mod.alerts) do
+                if db[alert.key .. "Enabled"] ~= false then
+                    local y = ResolveAlertY(alert) * scale
+                    if not hasRows then
+                        minY, maxY, hasRows = y, y, true
+                    else
+                        if y < minY then minY = y end
+                        if y > maxY then maxY = y end
+                    end
+                end
+            end
+        end
+    end
+    local rowHalf = math.max(18, math.floor(fontSize * 0.72 + 0.5))
+    local halfExtent = math.max(math.abs(minY), math.abs(maxY)) + rowHalf
+    local dynamicH = math.max(60, math.floor(halfExtent * 2 + 12))
+    if moverFrame.SetDynamicHeight then
+        moverFrame:SetDynamicHeight(dynamicH)
+    end
+    if moverFrame.RefreshTheme then moverFrame:RefreshTheme() end
+    if moverFrame.RefreshCoords then moverFrame:RefreshCoords() end
+
+    local showPetLane = (rawget(_G, "NemPetAlerts") ~= nil)
+        or (mod and mod.specKey and PET_LANE_SPECS[mod.specKey] == true)
+    if moverFrame.SetSiblingGuide then
+        if showPetLane then
+            moverFrame:SetSiblingGuide({
+                y = 265,
+                absolute = true,
+                label = L["Nem: Pet Alerts Lane (Y: 265)"],
+                color = { 0.67, 0.83, 0.45 },
+            })
+        else
+            moverFrame:SetSiblingGuide(nil)
+        end
+    end
+end
+
 function NDA:CreateDisplayFrame()
     if displayFrame then return displayFrame end
 
@@ -1776,71 +2089,45 @@ function NDA:CreateDisplayFrame()
     f:EnableMouse(false)
 
     displayFrame = f
-
-    -- Draggable Mover Frame Overlay
-    local m = CreateFrame("Frame", "NemDPSAlertsMoverFrame", UIParent, "BackdropTemplate")
-    m:SetAllPoints(f)
-    m:SetFrameStrata("DIALOG")
-    m:SetClampedToScreen(true)
-    m:EnableMouse(true)
-    m:RegisterForDrag("LeftButton")
-    m:SetBackdrop({
-        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        tile = true, tileSize = 16, edgeSize = 16,
-        insets = { left = 4, right = 4, top = 4, bottom = 4 }
+    local db = self.db or CORE_DEFAULTS
+    breathGroup = UI.CreateBreathingTierGroup(f, {
+        flashStyle = db.flashStyle or "pulse",
+        enabled = db.flash ~= false,
+        autoPlay = false,
     })
-    m:SetBackdropColor(0, 0.4, 0.8, 0.45)
-    m:SetBackdropBorderColor(0, 0.8, 1, 0.85)
+    self.breathGroup = breathGroup
 
-    local mText = m:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    UI.ApplyFont(mText, NDA.ResolveUIFont(), 12, "OUTLINE")
-    mText:SetPoint("CENTER", m, "CENTER", 0, 0)
-    mText:SetText(L["Nem: DPS Alerts"] .. "\n" .. L["Alert frame unlocked. Drag to reposition."])
-
-    m:SetScript("OnDragStart", function()
-        f:StartMoving()
-    end)
-    m:SetScript("OnDragStop", function()
-        f:StopMovingOrSizing()
-        local point, relativeTo, relPoint, x, y = f:GetPoint()
-        local snapped = false
-        if point == "CENTER" and (not relPoint or relPoint == "CENTER")
-            and type(x) == "number" and math.abs(x) <= 3 then
-            x = 0
-            y = math.floor((y or 0) + 0.5)
-            snapped = true
-        elseif f.GetCenter and UIParent and UIParent.GetCenter then
-            local fx, fy = f:GetCenter()
-            local ux, uy = UIParent:GetCenter()
-            if type(fx) == "number" and type(fy) == "number"
-                and type(ux) == "number" and type(uy) == "number"
-                and ux > 0 and uy > 0 then
-                local dx = fx - ux
-                local dy = fy - uy
-                if math.abs(dx) <= 3 then
-                    point, relativeTo, relPoint = "CENTER", UIParent, "CENTER"
-                    x, y = 0, math.floor(dy + 0.5)
-                    snapped = true
-                end
+    -- SW3: Shared machined drag reticle (class-color border, dynamic height, center snap, coords, sibling lane)
+    local m = UI.CreateMoverFrame(f, {
+        name = "NemDPSAlertsMoverFrame",
+        target = f,
+        frameParent = UIParent,
+        title = L["Nem: DPS Alerts"] .. "\n" .. L["Alert frame unlocked. Drag to reposition."],
+        width = 400,
+        height = 150,
+        minHeight = 60,
+        defaultY = CORE_DEFAULTS.y,
+        strata = "DIALOG",
+        fontPath = NDA.ResolveUIFont(),
+        titleFontSize = 12,
+        coordFontSize = 11,
+        theme = self.GetClassTheme,
+        snapThreshold = 3,
+        onDragStop = function(point, relativeToName, relPoint, x, y)
+            if NDA.db then
+                NDA.db.point = point or "CENTER"
+                NDA.db.relativeTo = relativeToName or "UIParent"
+                NDA.db.relativePoint = relPoint or "CENTER"
+                NDA.db.x = math.floor((x or 0) + 0.5)
+                NDA.db.y = math.floor((y or 0) + 0.5)
             end
-        end
-        if NDA.db then
-            NDA.db.point = point or "CENTER"
-            NDA.db.relativeTo = (relativeTo and relativeTo ~= UIParent and relativeTo.GetName and relativeTo:GetName()) or "UIParent"
-            NDA.db.relativePoint = relPoint or "CENTER"
-            NDA.db.x = math.floor((x or 0) + 0.5)
-            NDA.db.y = math.floor((y or 0) + 0.5)
-        end
-        if snapped then
-            f:ClearAllPoints()
-            f:SetPoint(point, UIParent, relPoint, NDA.db and NDA.db.x or 0, NDA.db and NDA.db.y or 0)
-        end
-        if NDA.RefreshPreview then NDA.RefreshPreview() end
-    end)
+            if NDA.UpdateMoverLayout then NDA:UpdateMoverLayout() end
+            if NDA.RefreshPreview then NDA.RefreshPreview() end
+        end,
+    })
     m:Hide()
-    m.text = mText
     moverFrame = m
+    self.moverFrame = m
 
     self:ApplyDisplaySettings()
     return f
@@ -1867,7 +2154,14 @@ function NDA:ApplyDisplaySettings()
 
     if moverFrame and moverFrame.text then
         UI.ApplyFont(moverFrame.text, NDA.ResolveUIFont(), 12, "OUTLINE")
+        if moverFrame.coordFS then
+            UI.ApplyFont(moverFrame.coordFS, NDA.ResolveUIFont(), 11, "OUTLINE")
+        end
         moverFrame.text:SetText(L["Nem: DPS Alerts"] .. "\n" .. L["Alert frame unlocked. Drag to reposition."])
+    end
+
+    if breathGroup then
+        breathGroup:Configure(db.flashStyle or "pulse", db.flash ~= false)
     end
 
     -- Re-anchor and restyle all active alert rows
@@ -1881,56 +2175,54 @@ function NDA:ApplyDisplaySettings()
         local col = (db.alertColors and db.alertColors[key]) or row.defaultColor or { r = 1, g = 1, b = 1 }
         row.text:SetTextColor(col.r or 1, col.g or 1, col.b or 1, 1)
 
-        -- Update flash animations
+        -- Update breathing tier attachment
         self:ApplyFlashAnimationToRow(row)
     end
+    self:ApplyFlashStyle()
+    self:UpdateMoverLayout()
     if self.RefreshPreview then self.RefreshPreview() end
+end
+
+local function SyncBreathingPlayback(db, activeTiers)
+    if not breathGroup then return end
+    local style = (db and db.flashStyle) or "pulse"
+    local enabled = (not db) or (db.flash ~= false)
+    breathGroup:Configure(style, enabled)
+    breathGroup:SyncActiveTiers(activeTiers)
+    local anyActive = type(activeTiers) == "table" and next(activeTiers) ~= nil
+    if anyActive and enabled and style ~= "static" then
+        breathGroup:Play()
+    else
+        breathGroup:Stop()
+    end
 end
 
 function NDA:ApplyFlashAnimationToRow(row)
     local db = self.db or CORE_DEFAULTS
-    if not row.animGroup then
-        local ag = row:CreateAnimationGroup()
-        ag:SetLooping("REPEAT")
-        local a1 = ag:CreateAnimation("Alpha")
-        a1:SetOrder(1)
-        local a2 = ag:CreateAnimation("Alpha")
-        a2:SetOrder(2)
-        row.animGroup = ag
-        row.animAlpha1 = a1
-        row.animAlpha2 = a2
+    if breathGroup and row and row.alertDef then
+        local tier = row.alertDef.priority or VOICE_PRIO_NORMAL
+        breathGroup:AttachRow(row, tier)
+        breathGroup:Configure(db.flashStyle or "pulse", db.flash ~= false)
+        return
     end
-
-    local ag = row.animGroup
-    local a1 = row.animAlpha1
-    local a2 = row.animAlpha2
-
-    if db.flash ~= false then
-        local style = FLASH_STYLES[db.flashStyle or "pulse"] or FLASH_STYLES.pulse
-        local playing = ag:IsPlaying()
-        if playing then ag:Stop() end
-        a1:SetFromAlpha(style.from)
-        a1:SetToAlpha(style.to)
-        a1:SetDuration(style.duration)
-
-        a2:SetFromAlpha(style.to)
-        a2:SetToAlpha(style.from)
-        a2:SetDuration(style.duration)
-
-        if playing or (row.alertActive ~= false and row:IsShown() and not ag:IsPlaying()) then
-            ag:Play()
-        end
-    else
-        if ag:IsPlaying() then
-            ag:Stop()
-        end
-        row:SetAlpha(1.0)
+    if row then
+        local shouldPlay = (row.alertActive ~= false) and (not row.IsShown or row:IsShown())
+        UI.ApplyBreathingAnimation(row, VOICE_PRIO_NORMAL, db.flashStyle or "pulse", db.flash ~= false, shouldPlay)
     end
 end
 
 function NDA:ApplyFlashStyle()
-    for _, row in pairs(alertRows) do
-        self:ApplyFlashAnimationToRow(row)
+    local db = self.db or CORE_DEFAULTS
+    if breathGroup then
+        local activeTiers = {}
+        for _, row in pairs(alertRows) do
+            if row.alertActive == true then
+                local tier = (row.alertDef and row.alertDef.priority) or VOICE_PRIO_NORMAL
+                breathGroup:AttachRow(row, tier)
+                activeTiers[tier] = true
+            end
+        end
+        SyncBreathingPlayback(db, activeTiers)
     end
 end
 
@@ -1943,12 +2235,15 @@ function NDA:GetOrCreateAlertRow(alertDef)
     local fontPath = ResolveFontPath(db.fontName)
     local fontOutline = db.fontOutline or "OUTLINE"
     local scale = fontSize / 25.0
+    local tier = alertDef.priority or VOICE_PRIO_NORMAL
+    local parentFrame = (breathGroup and breathGroup:GetTierFrame(tier)) or displayFrame
 
-    local row = CreateFrame("Frame", nil, displayFrame)
+    local row = CreateFrame("Frame", nil, parentFrame)
     row:SetSize(400, 30)
     row.alertDef = alertDef
     row.defaultColor = alertDef.defaultColor or { r = 1, g = 1, b = 1 }
     row:SetPoint("CENTER", displayFrame, "CENTER", 0, ResolveAlertY(alertDef) * scale)
+    if breathGroup then breathGroup:AttachRow(row, tier) end
 
     local txt = row:CreateFontString(nil, "OVERLAY", "GameFontNormalHuge")
     UI.ApplyFont(txt, fontPath, fontSize, fontOutline)
@@ -1957,8 +2252,6 @@ function NDA:GetOrCreateAlertRow(alertDef)
     txt:SetShadowOffset(2, -2)
     txt:SetWordWrap(false)
     row.text = txt
-
-    self:ApplyFlashAnimationToRow(row)
 
     row:Hide()
     alertRows[key] = row
@@ -1975,17 +2268,30 @@ local function Decorate(text)
     return "* " .. text .. " *"
 end
 
+local function FormatChargeCapSuffix(db, mod, alert)
+    if not db or db.showChargeCapCount == false then return nil end
+    if not alert or alert.type ~= "charge-cap" then return nil end
+    local tracker = mod and mod.trackers and mod.trackers.trackers and mod.trackers.trackers[alert.key]
+    if not tracker or tracker.mode ~= "charge-cap" then return nil end
+    local maximum = tracker.maxCharges
+    if type(maximum) ~= "number" or maximum <= 1 or maximum % 1 ~= 0 then return nil end
+    local current = tracker.currentCharges
+    if type(current) == "number" and current >= 0 and current % 1 == 0 then
+        return string.format("(%d/%d)", current, maximum)
+    end
+    return "(MAX)"
+end
+
 function NDA:ClearActiveAlerts()
     CancelAudioWake()
     CancelSuspendedOwner()
     cachedPresentation = nil
     for _, row in pairs(alertRows) do
-        if row.animGroup and row.animGroup:IsPlaying() then
-            row.animGroup:Stop()
-        end
         row.alertActive = false
+        UI.DissolveFrame(row, { immediate = true })
         row:Hide()
     end
+    SyncBreathingPlayback(self.db or CORE_DEFAULTS, {})
     wipe(alertWasActive)
     singleAlertDisplayKey = nil
 end
@@ -2067,6 +2373,7 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
     end
 
     local soundCandidates = {}
+    local activeTiers = {}
     for alertIndex, alert in ipairs(mod.alerts) do
         local key = alert.key
         local isEnabled = (db[key .. "Enabled"] ~= false)
@@ -2074,42 +2381,51 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
 
         local row = self:GetOrCreateAlertRow(alert)
         if isActive then
-            local wasAlertActive = row.alertActive == true
             row.alertActive = true
+            local tier = alert.priority or VOICE_PRIO_NORMAL
+            if breathGroup then
+                breathGroup:AttachRow(row, tier)
+                activeTiers[tier] = true
+            end
 
             if not alertWasActive[key] and HasEnabledAlertSound(db, alert) then
                 soundCandidates[#soundCandidates + 1] = {
                     alert = alert,
-                    priority = alert.priority or VOICE_PRIO_NORMAL,
+                    priority = tier,
                     rank = db.singleAlertMode and not self.testMode and alert.rank or nil,
                     order = alertIndex,
                 }
             end
-            local displayText = db[key .. "AlertText"] or Decorate(GetAlertString(alert, "text"))
+            local customText = db[key .. "AlertText"]
+            local displayText
+            if customText and customText ~= "" then
+                displayText = customText
+            else
+                local baseText = GetAlertString(alert, "text")
+                local suffix = (not self.testMode) and FormatChargeCapSuffix(db, mod, alert) or nil
+                displayText = Decorate(suffix and (baseText .. " " .. suffix) or baseText)
+            end
             row.text:SetText(displayText)
 
             local col = (db.alertColors and db.alertColors[key]) or alert.defaultColor or { r = 1, g = 1, b = 1 }
             row.text:SetTextColor(col.r or 1, col.g or 1, col.b or 1, 1)
 
-            if not row:IsShown() then
-                row:Show()
-                if db.flash ~= false and row.animGroup and not row.animGroup:IsPlaying() then
-                    row.animGroup:Play()
-                end
-            elseif not wasAlertActive and db.flash ~= false
-                   and row.animGroup and not row.animGroup:IsPlaying() then
-                row.animGroup:Play()
+            if not row:IsShown() or UI.IsFrameDissolving(row) then
+                UI.RiseFrame(row)
             end
         else
             row.alertActive = false
+            local isUnknown = (unknown and unknown[key] == true)
             if row:IsShown() then
-                if row.animGroup and row.animGroup:IsPlaying() then
-                    row.animGroup:Stop()
+                if isUnknown then
+                    UI.DissolveFrame(row, { immediate = true })
+                elseif not UI.IsFrameDissolving(row) then
+                    UI.DissolveFrame(row)
                 end
-                row:Hide()
             end
         end
     end
+    SyncBreathingPlayback(db, activeTiers)
 
     for key in pairs(alertWasActive) do
         if not observedSet[key] and not (unknown and unknown[key]) then alertWasActive[key] = nil end
@@ -2121,9 +2437,11 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
             if left.priority == right.priority then return left.order < right.order end
             return left.priority > right.priority
         end)
+        voiceQueue.pendingPriority = ClampVoicePriority(soundCandidates[1].priority)
         -- A higher-priority cue can be locally throttled or otherwise fail to
         -- dispatch. Let the next newly-rising audible alert use the slot rather
         -- than latching every candidate silent for the rest of this rise.
+        local highestDeferred = 0
         for _, candidate in ipairs(soundCandidates) do
             local played, deadline = self:PlayAlertSound(candidate.alert.key, candidate.rank)
             -- A reentrant peer/module callback may have resolved/replaced this batch.
@@ -2132,9 +2450,12 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
             if played then
                 alertWasActive[candidate.alert.key] = true
             elseif deadline then
+                local prio = ClampVoicePriority(candidate.priority)
+                if prio > highestDeferred then highestDeferred = prio end
                 ScheduleAudioWake(deadline)
             end
         end
+        voiceQueue.pendingPriority = audioWakeAt and highestDeferred or 0
     end
 end
 
@@ -2255,6 +2576,7 @@ function NDA:SetFrameUnlocked(unlocked)
     if not moverFrame then return end
     self.frameUnlocked = unlocked == true
     if self.frameUnlocked then
+        self:UpdateMoverLayout()
         moverFrame:Show()
         Msg(L["Alert frame unlocked. Drag to reposition."])
     else
@@ -2284,6 +2606,7 @@ function NDA:CenterFramePosition()
         self.db.relativePoint = CORE_DEFAULTS.relativePoint
         self.db.relativeTo = CORE_DEFAULTS.relativeTo
     end
+    if self.UpdateMoverLayout then self:UpdateMoverLayout() end
     if self.RefreshPreview then self.RefreshPreview() end
     Msg(L["Alert position reset to center."])
 end
@@ -2380,6 +2703,37 @@ local NDA_LOGO         = NDA_MEDIA .. "logo"
 local NDA_EMBLEM_FRAME = NDA_MEDIA .. "emblem-frame"
 local NDA_EMBLEM_MARK  = NDA_MEDIA .. "emblem-mark"
 
+local ttsDisplayCache = {}
+
+local function SoundDisplayName(soundName)
+    if not soundName or soundName == "" then return L[soundName or ""] end
+    local cached = ttsDisplayCache[soundName]
+    if cached then return cached end
+    local map = TTS_DISPLAY[soundName]
+    if map then
+        local className = LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[map.class]
+        local displayName
+        if map.spellID and C_Spell and C_Spell.GetSpellInfo then
+            local ok, info = pcall(C_Spell.GetSpellInfo, map.spellID)
+            if ok and not issecretvalue(info) and type(info) == "table" then
+                local candidate = info.name
+                if not issecretvalue(candidate) and type(candidate) == "string" and candidate ~= "" then
+                    displayName = candidate
+                end
+            end
+        elseif map.fallback then
+            displayName = L[map.fallback]
+        end
+        if className and displayName then
+            local built = className .. ": " .. displayName
+            ttsDisplayCache[soundName] = built
+            return built
+        end
+    end
+    return L[soundName]
+end
+NDA.SoundDisplayName = SoundDisplayName
+
 function NDA:BuildOptionsPanel()
     if self.panel then return self.panel end
 
@@ -2412,13 +2766,49 @@ function NDA:BuildOptionsPanel()
     self.uiPanel = panel
     self.optionsPanel = panel.root
 
-    -- Collapsible Live HUD Preview (Tactical Calibration Stage)
+    local previewAlertKey = nil
+    local function DefaultPreviewAlertKey(mod)
+        if not mod or not mod.alerts then return nil end
+        local db = NDA.db or CORE_DEFAULTS
+        for _, alert in ipairs(mod.alerts) do
+            if not alert.noTest and db[alert.key .. "Enabled"] ~= false then
+                return alert.key
+            end
+        end
+        return mod.alerts[1] and mod.alerts[1].key or nil
+    end
+
+    local function FindAlertByKey(mod, key)
+        if not mod or not mod.alerts or not key then return nil end
+        for _, alert in ipairs(mod.alerts) do
+            if alert.key == key then return alert end
+        end
+        return nil
+    end
+
+    local function PlayPreviewCue(focusedKey)
+        local mod = NDA.activeModule
+        if not mod or not mod.alerts then return end
+        local db = NDA.db or CORE_DEFAULTS
+        local targetAlert = FindAlertByKey(mod, focusedKey)
+            or FindAlertByKey(mod, previewAlertKey)
+            or FindAlertByKey(mod, DefaultPreviewAlertKey(mod))
+        if not targetAlert or targetAlert.noSound then return end
+        local soundName = NormalizeSoundName((db[targetAlert.key .. "SoundName"]) or targetAlert.defaultSound)
+        if not soundName or soundName == "" or soundName == "None" or soundName == "Mute" then return end
+        PlaySoundFile(GetSoundPath(soundName), db.soundChannel or CORE_DEFAULTS.soundChannel)
+    end
+
+    -- Collapsible Live HUD Preview (Tactical Calibration Stage + SW3 audible spotlight)
     local preview = panel:CreateHudPreview({
         height               = 96,
         collapseText         = L["Collapse"],
         expandText           = L["Expand"],
         steadyText           = L["Steady Inspect"],
         resumeText           = L["Resume Pulse"],
+        cueText              = L["Play Cue"],
+        focusLabel           = L["Live Stack"],
+        onPlayCue            = PlayPreviewCue,
         defaultCollapsedTabs = { [3] = true, [4] = true },
     })
 
@@ -2452,36 +2842,26 @@ function NDA:BuildOptionsPanel()
         return L["Intense Pulse"]
     end
 
-    local previewAlertKey = nil
-    local function DefaultPreviewAlertKey(mod)
-        if not mod or not mod.alerts then return nil end
-        local db = NDA.db or CORE_DEFAULTS
-        for _, alert in ipairs(mod.alerts) do
-            if not alert.noTest and db[alert.key .. "Enabled"] ~= false then
-                return alert.key
-            end
-        end
-        return mod.alerts[1] and mod.alerts[1].key or nil
-    end
-
     local function UpdatePreview()
         if not preview then return end
         local db = NDA.db or CORE_DEFAULTS
         local mod = NDA.activeModule
         local previewLines = {}
+        local focusedKey = previewAlertKey or DefaultPreviewAlertKey(mod)
+        local focusLabel = L["Live Stack"]
         if mod and mod.alerts then
             if previewAlertKey then
-                for _, alert in ipairs(mod.alerts) do
-                    if alert.key == previewAlertKey then
-                        local savedText = db[alert.key .. "AlertText"]
-                        local col = (db.alertColors and db.alertColors[alert.key])
-                            or alert.defaultColor or { r = 1, g = 1, b = 1 }
-                        previewLines[1] = {
-                            text  = (savedText and savedText ~= "") and savedText or Decorate(GetAlertString(alert, "text")),
-                            color = col,
-                        }
-                        break
-                    end
+                local focusedAlert = FindAlertByKey(mod, previewAlertKey)
+                if focusedAlert then
+                    local savedText = db[focusedAlert.key .. "AlertText"]
+                    local col = (db.alertColors and db.alertColors[focusedAlert.key])
+                        or focusedAlert.defaultColor or { r = 1, g = 1, b = 1 }
+                    previewLines[1] = {
+                        text     = (savedText and savedText ~= "") and savedText or Decorate(GetAlertString(focusedAlert, "text")),
+                        color    = col,
+                        priority = focusedAlert.priority or VOICE_PRIO_NORMAL,
+                    }
+                    focusLabel = GetAlertString(focusedAlert, "label")
                 end
             end
             if #previewLines == 0 then
@@ -2492,9 +2872,13 @@ function NDA:BuildOptionsPanel()
                         local col = (db.alertColors and db.alertColors[alert.key])
                             or alert.defaultColor or { r = 1, g = 1, b = 1 }
                         previewLines[#previewLines + 1] = {
-                            text  = (savedText and savedText ~= "") and savedText or Decorate(GetAlertString(alert, "text")),
-                            color = col,
+                            text     = (savedText and savedText ~= "") and savedText or Decorate(GetAlertString(alert, "text")),
+                            color    = col,
+                            priority = alert.priority or VOICE_PRIO_NORMAL,
                         }
+                        if #previewLines == 1 and db.singleAlertMode then
+                            focusLabel = GetAlertString(alert, "label")
+                        end
                         if #previewLines >= limit then break end
                     end
                 end
@@ -2508,6 +2892,8 @@ function NDA:BuildOptionsPanel()
             flash      = db.flash ~= false,
             flashStyle = db.flashStyle or "pulse",
             unlocked   = NDA.frameUnlocked and true or false,
+            focusLabel = focusLabel,
+            focusedRow = focusedKey,
             summary    = string.format("%s · %s · %dpx · %s · %s",
                 L["Live HUD"], db.fontName or NDA.DEFAULT_FONT_NAME,
                 db.fontSize or 25, OutlineText(), FlashStyleText()),
@@ -2577,9 +2963,12 @@ function NDA:BuildOptionsPanel()
     typoCard:SetPoint("TOPLEFT", dispContent, "TOPLEFT", 0, 0)
 
     local tb = typoCard.body
-    local function WhiteRowLabel(parent, text, y)
+    local function WhiteRowLabel(parent, text, y, maxWidth)
         local fs = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         fs:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, y)
+        if maxWidth and fs.SetWidth then fs:SetWidth(maxWidth) end
+        if fs.SetJustifyH then fs:SetJustifyH("LEFT") end
+        if fs.SetWordWrap then fs:SetWordWrap(false) end
         fs:SetText(text)
         fs:SetTextColor(1, 1, 1, 1)
         panel:Reface(fs, 12, "")
@@ -2735,7 +3124,80 @@ function NDA:BuildOptionsPanel()
     langDD:SetPoint("TOPLEFT", bb, "TOPLEFT", CTRL_X, -2)
     langDD.GetDefaultText = LanguageText
     local behH = behCard:FitHeight(28)
-    tabDisp.scroll:SetContentHeight(typoH + behH + 20)
+
+    local resCard = panel:Card(dispContent, {
+        title    = L["Alert Behavior"],
+        maxWidth = 560,
+    })
+    resCard:SetPoint("TOPLEFT", behCard, "BOTTOMLEFT", 0, -10)
+    local rb = resCard.body
+    -- G7: Wide 244px label column prevents localized label-over-switch collisions across all 11 locales.
+    local RES_CTRL_X = 256
+    local RES_LABEL_W = RES_CTRL_X - 12
+    WhiteRowLabel(rb, L["Resource Cap Buffer"], -6, RES_LABEL_W)
+    local CAP_BUFFER_OPTIONS = {
+        { text = L["At Cap (0)"],  value = 0 },
+        { text = L["1 Below Cap"], value = 1 },
+    }
+    local segCapBuffer
+    local function SetResourceCapBuffer(value)
+        if not NDA.db then return end
+        NDA.db.resourceCapBuffer = (value == 1) and 1 or 0
+        if segCapBuffer and segCapBuffer.Refresh then segCapBuffer:Refresh() end
+        NDA:EvaluateCurrentSpec()
+    end
+    segCapBuffer = panel:SegmentedControl(rb, {
+        width = CTRL_W,
+        height = 24,
+        items = CAP_BUFFER_OPTIONS,
+        get   = function() return (NDA.db and NDA.db.resourceCapBuffer == 1) and 1 or 0 end,
+        set   = SetResourceCapBuffer,
+    })
+    segCapBuffer:SetPoint("TOPLEFT", rb, "TOPLEFT", RES_CTRL_X, -2)
+
+    local townLabel = WhiteRowLabel(rb, L["Disable Alerts in Town"], -38, RES_LABEL_W)
+    local function ShowTownTooltip(owner)
+        if not GameTooltip or not GameTooltip.SetOwner then return end
+        GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+        GameTooltip:SetText(L["Disable Alerts in Town"], 1, 1, 1)
+        GameTooltip:AddLine(
+            L["Suppresses alerts while in a rested city or inn (including capital-city training dummies)."],
+            nil, nil, nil, true)
+        GameTooltip:Show()
+    end
+    local disableInTownCheck = panel:ToggleSwitch(rb, {
+        get = function() return NDA.db and NDA.db.disableInTown == true end,
+        set = function(v)
+            if NDA.db then
+                NDA.db.disableInTown = v and true or false
+                NDA:EvaluateCurrentSpec()
+            end
+        end,
+    })
+    disableInTownCheck:SetPoint("TOPLEFT", rb, "TOPLEFT", RES_CTRL_X, -38)
+    disableInTownCheck:HookScript("OnEnter", ShowTownTooltip)
+    disableInTownCheck:HookScript("OnLeave", function() if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end end)
+    local townHit = CreateFrame("Frame", nil, rb)
+    townHit:SetPoint("TOPLEFT", townLabel, "TOPLEFT", 0, 2)
+    townHit:SetSize(RES_LABEL_W, 20)
+    townHit:EnableMouse(true)
+    townHit:SetScript("OnEnter", ShowTownTooltip)
+    townHit:SetScript("OnLeave", function() if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end end)
+
+    WhiteRowLabel(rb, L["Show Charge-Cap Count"], -70, RES_LABEL_W)
+    local showChargeCapCheck = panel:ToggleSwitch(rb, {
+        get = function() return NDA.db and NDA.db.showChargeCapCount ~= false end,
+        set = function(v)
+            if NDA.db then
+                NDA.db.showChargeCapCount = v and true or false
+                NDA:EvaluateCurrentSpec()
+                UpdatePreview()
+            end
+        end,
+    })
+    showChargeCapCheck:SetPoint("TOPLEFT", rb, "TOPLEFT", RES_CTRL_X, -70)
+    local resH = resCard:FitHeight(92)
+    tabDisp.scroll:SetContentHeight(typoH + behH + resH + 30)
 
     -- Tab 3: Audio (Bounded 560px Sparse Form + Sleek Horizontal Priority Legend)
     local audContent = tabAud.content
@@ -2746,14 +3208,16 @@ function NDA:BuildOptionsPanel()
     audCard:SetPoint("TOPLEFT", audContent, "TOPLEFT", 0, 0)
 
     local ab = audCard.body
-    WhiteRowLabel(ab, L["Enable Voice Alerts"], -5)
+    local AUD_CTRL_X = 270
+    local AUD_LABEL_W = AUD_CTRL_X - 12
+    WhiteRowLabel(ab, L["Enable Voice Alerts"], -5, AUD_LABEL_W)
     local voiceEnabledCheck = panel:ToggleSwitch(ab, {
         get = function() return NDA.db and NDA.db.voiceEnabled end,
         set = function(v)
             if NDA.db then NDA.db.voiceEnabled = v and true or false end
         end,
     })
-    voiceEnabledCheck:SetPoint("TOPLEFT", ab, "TOPLEFT", CTRL_X, -5)
+    voiceEnabledCheck:SetPoint("TOPLEFT", ab, "TOPLEFT", AUD_CTRL_X, -5)
 
     local CHANNELS = {
         { text = L["Master"],   value = "Master" },
@@ -2769,7 +3233,7 @@ function NDA:BuildOptionsPanel()
         end
         return L["Master"]
     end
-    WhiteRowLabel(ab, L["Output Channel"] or "Output Channel", -37)
+    WhiteRowLabel(ab, L["Output Channel"] or "Output Channel", -37, AUD_LABEL_W)
     local soundChannelDD
     local function SetSoundChannel(value)
         if not NDA.db then return end
@@ -2784,9 +3248,27 @@ function NDA:BuildOptionsPanel()
         get    = function() return (NDA.db and NDA.db.soundChannel) or CORE_DEFAULTS.soundChannel end,
         set    = SetSoundChannel,
     })
-    soundChannelDD:SetPoint("TOPLEFT", ab, "TOPLEFT", CTRL_X, -33)
+    soundChannelDD:SetPoint("TOPLEFT", ab, "TOPLEFT", AUD_CTRL_X, -33)
     soundChannelDD.GetDefaultText = SoundChannelText
-    local audH = audCard:FitHeight(60)
+
+    WhiteRowLabel(ab, L["Mute Already-Ready Spells on Pull"], -69, AUD_LABEL_W)
+    local muteReadyOnPullCheck = panel:ToggleSwitch(ab, {
+        get = function() return NDA.db and NDA.db.muteReadyOnPull ~= false end,
+        set = function(v)
+            if NDA.db then NDA.db.muteReadyOnPull = v and true or false end
+        end,
+    })
+    muteReadyOnPullCheck:SetPoint("TOPLEFT", ab, "TOPLEFT", AUD_CTRL_X, -69)
+
+    WhiteRowLabel(ab, L["Mute Voice in Solo World"], -101, AUD_LABEL_W)
+    local muteSoloWorldCheck = panel:ToggleSwitch(ab, {
+        get = function() return NDA.db and NDA.db.muteVoiceInSoloWorld == true end,
+        set = function(v)
+            if NDA.db then NDA.db.muteVoiceInSoloWorld = v and true or false end
+        end,
+    })
+    muteSoloWorldCheck:SetPoint("TOPLEFT", ab, "TOPLEFT", AUD_CTRL_X, -101)
+    local audH = audCard:FitHeight(124)
 
     -- M9 / P1: Sleek non-editable 4-column horizontal priority legend strips spanning full card width with 16px margins
     local prioCard = panel:Card(audContent, {
@@ -2851,10 +3333,15 @@ function NDA:BuildOptionsPanel()
         if swQuickCombat and swQuickCombat.Refresh then swQuickCombat:Refresh() end
         if syncSingleToggles then syncSingleToggles() end
         if voiceEnabledCheck and voiceEnabledCheck.Refresh then voiceEnabledCheck:Refresh() end
+        if muteReadyOnPullCheck and muteReadyOnPullCheck.Refresh then muteReadyOnPullCheck:Refresh() end
+        if muteSoloWorldCheck and muteSoloWorldCheck.Refresh then muteSoloWorldCheck:Refresh() end
+        if disableInTownCheck and disableInTownCheck.Refresh then disableInTownCheck:Refresh() end
+        if showChargeCapCheck and showChargeCapCheck.Refresh then showChargeCapCheck:Refresh() end
         if fontSizeSlider and fontSizeSlider.Refresh then fontSizeSlider:Refresh() end
         fontDD:Refresh()
         if segOutline and segOutline.Refresh then segOutline:Refresh() end
         if segFlash and segFlash.Refresh then segFlash:Refresh() end
+        if segCapBuffer and segCapBuffer.Refresh then segCapBuffer:Refresh() end
         langDD:Refresh()
         soundChannelDD:Refresh()
     end
@@ -2868,12 +3355,17 @@ function NDA:BuildOptionsPanel()
         enable = swQuickEnable,
         combatOnly = swQuickCombat,
         voiceEnabled = voiceEnabledCheck,
+        muteReadyOnPull = muteReadyOnPullCheck,
+        muteVoiceInSoloWorld = muteSoloWorldCheck,
+        disableInTown = disableInTownCheck,
+        showChargeCapCount = showChargeCapCheck,
         fontSize = fontSizeSlider,
         font = fontDD,
         fontOutline = segOutline,
         language = langDD,
         soundChannel = soundChannelDD,
         flashStyle = segFlash,
+        resourceCapBuffer = segCapBuffer,
         singleAlert = swQuickSingle,
     }
     panel._ndaSettingActions = {
@@ -2927,36 +3419,6 @@ function NDA:BuildOptionsPanel()
     })
 
     -- Sound-trigger dropdown menu (class TTS cues first, then generic tones)
-    local ttsDisplayCache = {}
-
-    local function SoundDisplayName(soundName)
-        if not soundName or soundName == "" then return L[soundName or ""] end
-        local cached = ttsDisplayCache[soundName]
-        if cached then return cached end
-        local map = TTS_DISPLAY[soundName]
-        if map then
-            local className = LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[map.class]
-            local displayName
-            if map.spellID and C_Spell and C_Spell.GetSpellInfo then
-                local ok, info = pcall(C_Spell.GetSpellInfo, map.spellID)
-                if ok and not issecretvalue(info) and type(info) == "table" then
-                    local candidate = info.name
-                    if not issecretvalue(candidate) and type(candidate) == "string" and candidate ~= "" then
-                        displayName = candidate
-                    end
-                end
-            elseif map.fallback then
-                displayName = L[map.fallback]
-            end
-            if className and displayName then
-                local built = className .. ": " .. displayName
-                ttsDisplayCache[soundName] = built
-                return built
-            end
-        end
-        return L[soundName]
-    end
-
     local function BuildSoundItems(mod)
         local activePrefix
         for _, alert in ipairs(mod.alerts or {}) do
@@ -2997,74 +3459,48 @@ function NDA:BuildOptionsPanel()
         return items
     end
 
-    -- Unsupported-Spec Gate (centered dark-slate card)
-    local gate = CreateFrame("Frame", nil, panel.root,
-        BackdropTemplateMixin and "BackdropTemplate" or nil)
-    gate:SetPoint("TOPLEFT", panel.titleBar, "BOTTOMLEFT", 0, 0)
-    gate:SetPoint("BOTTOMRIGHT", panel.root, "BOTTOMRIGHT", -1, 1)
-    if gate.SetBackdrop then
-        gate:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8" })
-        gate:SetBackdropColor(PAL.BG_CANVAS[1], PAL.BG_CANVAS[2], PAL.BG_CANVAS[3], PAL.BG_CANVAS[4])
+    -- SW3: Shared Unsupported-Spec Gate with dynamic WoW Forever reason copy
+    local function GetUnsupportedGateReason()
+        if NDA.Forever and NDA.ForeverGate then
+            local gateState = NDA.ForeverGate.state or {}
+            local reason = gateState.reason
+            if reason == "below_talent_level" then
+                return L["Commit talent points starting at level 10 to enable DPS alerts."],
+                    L["No DPS Talent Tree Active"]
+            elseif reason == "no_points_spent" then
+                return L["Spend talent points in a DPS talent tree to enable alerts."],
+                    L["No DPS Talent Tree Active"]
+            elseif reason == "tie_mixed" then
+                return L["Talent points are tied between a DPS tree and a non-DPS tree. Commit an extra point in a DPS tree to enable alerts."],
+                    L["DPS Spec Tie Detected"]
+            elseif reason == "staged_changes" then
+                return L["Apply or cancel pending talent changes to refresh DPS alerts."],
+                    L["Pending Talent Changes"]
+            elseif reason == "main_tree_not_dps" or reason == "tie_no_dps" then
+                return L["Your primary talent tree is not a DPS specialization."],
+                    L["Spec Not Supported"]
+            elseif NDA.ForeverGate.IsDps and NDA.ForeverGate.IsDps() == true then
+                return L["Your current talent build has no Forever DPS alerts configured."],
+                    L["Spec Not Supported"]
+            end
+        end
+        return L["Only DPS Specs Supported"] or "Only DPS Specs Supported",
+            L["Spec Not Supported"] or "Spec Not Supported"
     end
-    gate:Hide()
 
-    local gateCard = panel:Card(gate, { width = 460, height = 210 })
-    gateCard:SetPoint("CENTER", gate, "CENTER", 0, 10)
-
-    local gateSeat = CreateFrame("Frame", nil, gateCard)
-    gateSeat:SetSize(52, 52)
-    gateSeat:SetPoint("TOP", gateCard, "TOP", 0, -20)
-    local gateSeatTex = gateSeat:CreateTexture(nil, "ARTWORK", nil, -1)
-    gateSeatTex:SetAllPoints(true)
-    if gateSeatTex.SetTexture and UI.MEDIA and UI.MEDIA.seat then
-        gateSeatTex:SetTexture(UI.MEDIA.seat)
-    end
-    local gateLogo = CreateFrame("Frame", nil, gateSeat)
-    gateLogo:SetSize(38, 38)
-    gateLogo:SetPoint("CENTER", gateSeat, "CENTER", 0, 0)
-    local gateFrameTex = gateLogo:CreateTexture(nil, "ARTWORK", nil, 0)
-    gateFrameTex:SetAllPoints(true)
-    gateFrameTex:SetTexture(NDA_EMBLEM_FRAME, nil, nil, "TRILINEAR")
-    if gateFrameTex.SetSnapToPixelGrid then gateFrameTex:SetSnapToPixelGrid(false) end
-    if gateFrameTex.SetTexelSnappingBias then gateFrameTex:SetTexelSnappingBias(0) end
-    local gateMarkTex = gateLogo:CreateTexture(nil, "ARTWORK", nil, 1)
-    gateMarkTex:SetAllPoints(true)
-    gateMarkTex:SetTexture(NDA_EMBLEM_MARK, nil, nil, "TRILINEAR")
-    if gateMarkTex.SetSnapToPixelGrid then gateMarkTex:SetSnapToPixelGrid(false) end
-    if gateMarkTex.SetTexelSnappingBias then gateMarkTex:SetTexelSnappingBias(0) end
-    panel:TrackColor(function(r, g, b)
-        local lr, lg, lb = UI.ComputeLightColor(r, g, b)
-        gateMarkTex:SetVertexColor(lr, lg, lb, 1)
-    end)
-
-    local gateHeader = gateCard:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    panel:Reface(gateHeader, 18, "")
-    gateHeader:SetPoint("TOP", gateSeat, "BOTTOM", 0, -12)
-    gateHeader:SetText(L["Spec Not Supported"] or "Spec Not Supported")
-    gateHeader:SetTextColor(1, 1, 1, 1)
-
-    local gateSub = gateCard:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    panel:Reface(gateSub, 12, "")
-    gateSub:SetPoint("TOP", gateHeader, "BOTTOM", 0, -10)
-    gateSub:SetWidth(420)
-    gateSub:SetJustifyH("CENTER")
-    gateSub:SetTextColor(PAL.TEXT_SECONDARY[1], PAL.TEXT_SECONDARY[2], PAL.TEXT_SECONDARY[3], 1)
-    gateSub:SetText(L["Only DPS Specs Supported"] or "Only DPS Specs Supported")
+    local gateCtrl = panel:CreateUnsupportedGate({
+        name      = "NemDPSAlertsUnsupportedGate",
+        title     = L["Spec Not Supported"] or "Spec Not Supported",
+        reason    = L["Only DPS Specs Supported"] or "Only DPS Specs Supported",
+        getReason = GetUnsupportedGateReason,
+    })
 
     local function ShowGate()
-        if preview then preview.frame:Hide() end
-        panel.body:Hide()
-        panel.footerBar:Hide()
-        panel:SetSpecBadge(nil)
-        gate:Show()
+        if gateCtrl then gateCtrl:Show() end
     end
 
     local function HideGate()
-        gate:Hide()
-        if preview then preview.frame:Show() end
-        panel.body:Show()
-        panel.footerBar:Show()
-        panel:SelectTab(panel.activeTab or 1)
+        if gateCtrl then gateCtrl:Hide() end
     end
 
     -- Dynamic Unified Alerts Workspace (Tab 1, cached per specialization)
@@ -3102,11 +3538,12 @@ function NDA:BuildOptionsPanel()
         toolbar:SetPoint("TOPRIGHT", listBody, "TOPRIGHT", 0, 0)
 
         local compactMode = false
+        local activeBuildOnly = false
         local filterText = ""
         local ReflowCards
 
         local searchBox = panel:CreateSearchBox(toolbar, {
-            width       = 210,
+            width       = 200,
             height      = 24,
             placeholder = L["Filter alerts..."],
             onTextChanged = function(_, txt)
@@ -3130,6 +3567,16 @@ function NDA:BuildOptionsPanel()
             end,
         })
         compactBtn:SetPoint("RIGHT", muteBtn, "LEFT", -6, 0)
+
+        local activeBuildBtn = panel:FlatButton(toolbar, {
+            text = L["Active Build Only"], width = 116, height = 24, fontSize = 11,
+            onClick = function(selfBtn)
+                activeBuildOnly = not activeBuildOnly
+                selfBtn:SetVariant(activeBuildOnly and "primary" or "default")
+                if ReflowCards then ReflowCards() end
+            end,
+        })
+        activeBuildBtn:SetPoint("RIGHT", compactBtn, "LEFT", -6, 0)
 
         local listHost = CreateFrame("Frame", nil, listBody)
         listHost:SetPoint("TOPLEFT", toolbar, "BOTTOMLEFT", 0, -6)
@@ -3348,11 +3795,75 @@ function NDA:BuildOptionsPanel()
             lbl:SetTextColor(1, 1, 1, 1)
             panel:Reface(lbl, 12, "")
 
+            -- M3: Hover spell tooltip on alert label (GameTooltip:SetSpellByID)
+            local lblHit
+            if alertDef.spellID and type(alertDef.spellID) == "number" and alertDef.spellID > 0 then
+                lblHit = CreateFrame("Frame", nil, line1)
+                lblHit:SetPoint("TOPLEFT", lbl, "TOPLEFT", -2, 3)
+                lblHit:SetPoint("BOTTOMRIGHT", lbl, "BOTTOMRIGHT", 2, -3)
+                lblHit:EnableMouse(true)
+                lblHit:SetScript("OnEnter", function(s)
+                    rowHovered = true
+                    PaintRowPreview()
+                    if GameTooltip and GameTooltip.SetOwner and GameTooltip.SetSpellByID then
+                        GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
+                        pcall(GameTooltip.SetSpellByID, GameTooltip, alertDef.spellID)
+                        GameTooltip:Show()
+                    end
+                end)
+                lblHit:SetScript("OnLeave", function()
+                    rowHovered = false
+                    PaintRowPreview()
+                    if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
+                end)
+                lblHit:SetScript("OnMouseUp", function(_, button)
+                    if button and button ~= "LeftButton" then return end
+                    if previewAlertKey == alertKey then
+                        previewAlertKey = nil
+                    else
+                        previewAlertKey = alertKey
+                    end
+                    RefreshPreviewRowSelection()
+                    UpdatePreview()
+                end)
+            end
+
             -- M9: Standardized 18px priority chip (CRIT / HIGH / NORM / LOW / VIS)
             local pInfo = alertDef.noSound and PRIO_VIS
                 or (PRIO_BADGES[alertDef.priority or VOICE_PRIO_NORMAL] or PRIO_BADGES[VOICE_PRIO_NORMAL])
             local prioBox = panel:PriorityChip(line1, pInfo)
             prioBox:SetPoint("LEFT", lbl, "RIGHT", 6, 0)
+
+            -- M3: "Not Talented" status pill (shown only when availability[key] == false)
+            local untalentedPill = CreateFrame("Frame", nil, line1,
+                BackdropTemplateMixin and "BackdropTemplate" or nil)
+            untalentedPill:SetHeight(18)
+            untalentedPill:SetPoint("LEFT", prioBox, "RIGHT", 5, 0)
+            if untalentedPill.SetBackdrop then
+                untalentedPill:SetBackdrop({
+                    bgFile = "Interface\\Buttons\\WHITE8x8",
+                    edgeFile = "Interface\\Buttons\\WHITE8x8",
+                    tile = false, edgeSize = 1,
+                    insets = { left = 1, right = 1, top = 1, bottom = 1 },
+                })
+                untalentedPill:SetBackdropColor(0.30, 0.22, 0.12, 0.45)
+                untalentedPill:SetBackdropBorderColor(0.80, 0.56, 0.20, 0.55)
+            end
+            local untalentedFS = untalentedPill:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            untalentedFS:SetPoint("CENTER", 0, 0)
+            untalentedFS:SetText(L["Not Talented"])
+            untalentedFS:SetTextColor(0.96, 0.76, 0.42, 1)
+            panel:Reface(untalentedFS, 9, "")
+            local pillW = untalentedFS.GetStringWidth and untalentedFS:GetStringWidth() or 0
+            untalentedPill:SetWidth(math.max(68, (pillW > 0 and math.ceil(pillW) + 12) or 76))
+            untalentedPill.label = untalentedFS
+            untalentedPill:Hide()
+
+            local function SyncUntalentedPill()
+                local avail = mod.state and mod.state.availability and mod.state.availability[alertKey]
+                untalentedPill:SetShown(avail == false)
+            end
+            SyncUntalentedPill()
 
             -- Right side of Line 1 (anchored right-to-left)
             local rightAnchor
@@ -3592,19 +4103,22 @@ function NDA:BuildOptionsPanel()
             UpdateCardVisualState()
 
             alertCards[#alertCards + 1] = {
-                card         = card,
-                line2        = line2,
-                alert        = alertDef,
-                editBox      = editBox,
-                offsetBox    = offsetBox,
-                resetBtn     = resetBtn,
-                paintPreview = PaintRowPreview,
-                refresh      = function()
+                card           = card,
+                line2          = line2,
+                alert          = alertDef,
+                editBox        = editBox,
+                offsetBox      = offsetBox,
+                resetBtn       = resetBtn,
+                lblHit         = lblHit,
+                untalentedPill = untalentedPill,
+                paintPreview   = PaintRowPreview,
+                refresh        = function()
                     enSwitch:Refresh()
                     swatch:Refresh()
                     RefreshOffset()
                     RefreshText()
                     if soundRefresh then soundRefresh() end
+                    SyncUntalentedPill()
                     UpdateCardVisualState()
                     PaintRowPreview()
                 end,
@@ -3622,6 +4136,10 @@ function NDA:BuildOptionsPanel()
                     local txtLow = (entry.editBox:GetText() or ""):lower()
                     match = (lblLow:find(filterText, 1, true) ~= nil)
                         or (txtLow:find(filterText, 1, true) ~= nil)
+                end
+                if match and activeBuildOnly then
+                    local avail = mod.state and mod.state.availability and mod.state.availability[entry.alert.key]
+                    if avail == false then match = false end
                 end
                 if match then
                     entry.card:SetHeight(cardH)
@@ -3654,6 +4172,7 @@ function NDA:BuildOptionsPanel()
         local group = {
             root               = root,
             alertCards         = alertCards,
+            activeBuildBtn     = activeBuildBtn,
             refreshOffsetBoxes = RefreshOffsetBoxes,
             refreshMuteButton  = RefreshMuteButton,
             reflow             = ReflowCards,
@@ -3768,6 +4287,7 @@ function NDA:BuildOptionsPanel()
     end
 
     panel.onShow = Rebuild
+    panel._ndaGetVisibleDynamic = function() return visibleDynamic end
     self.RefreshOptionsPanel = function()
         if panel.root:IsShown() then Rebuild() end
     end
@@ -3957,6 +4477,11 @@ local PLAYER_UNIT_EVENTS = {
     UNIT_ENTERED_VEHICLE = true,
     UNIT_EXITED_VEHICLE = true,
     UNIT_FLAGS = true,
+    UNIT_PET = true,
+    UNIT_INVENTORY_CHANGED = true,
+}
+local PET_UNIT_EVENTS = {
+    UNIT_HEALTH = true,
 }
 local PET_BATTLE_EVENTS = {
     PET_BATTLE_OPENING_START = true,
@@ -3971,15 +4496,52 @@ local function SupportsPetBattleEvents()
     return ok and type(isInBattle) == "function"
 end
 
+local function FormatPeerVoiceSummary(now)
+    local parts = {}
+    for _, peerDef in ipairs(PEER_ADDONS) do
+        local state = ReadPeerVoiceState(peerDef, now)
+        if state then
+            parts[#parts + 1] = string.format("%s:%s/p%d/q%d",
+                peerDef.key, state.active and "busy" or "idle",
+                state.priority or 0, state.pendingPriority or 0)
+        end
+    end
+    return #parts > 0 and table.concat(parts, ",") or "none"
+end
+
+local function FormatPetState(petAlive)
+    if petAlive == true then return "alive" end
+    if petAlive == false then return "dead/absent" end
+    return "unknown"
+end
+
+local function ReadDiagnosticOverride(baseSpellID)
+    if not baseSpellID or not C_Spell or type(C_Spell.GetOverrideSpell) ~= "function" then
+        return "unknown"
+    end
+    local ok, override = pcall(C_Spell.GetOverrideSpell, baseSpellID)
+    override = ok and PlainAudioNumber(override) or nil
+    if not override or override <= 0 or override % 1 ~= 0 then return "unknown" end
+    return tostring(override)
+end
+
 local function WriteDiagnosticSnapshot(diag)
     local module = NDA.activeModule
-    diag:Log("snap", "spec=%s id=%s", tostring(module and module.specKey or "none"),
-        tostring(NDA.activeSpec or 0))
+    local now = GetTime and GetTime() or 0
+    local voiceState = NDA:GetManagedVoiceStateV1()
+    diag:Log("snap", "spec=%s id=%s voiceActive=%s pendingPrio=%s petYield=%s peers=%s",
+        tostring(module and module.specKey or "none"),
+        tostring(NDA.activeSpec or 0),
+        tostring(voiceState and voiceState.active or false),
+        tostring(voiceState and voiceState.pendingPriority or 0),
+        tostring(NDA.lastPetYieldStatus or "-"),
+        FormatPeerVoiceSummary(now))
     if not module or not module.alerts then return end
 
     local trackers = module.trackers and module.trackers.trackers or {}
     local availability = module.state and module.state.availability or {}
-    local now = GetTime and GetTime() or 0
+    local unknownMap = module.state and module.state.unknown or {}
+    local petStatus, petRead = nil, false
     for _, alert in ipairs(module.alerts) do
         local row = alertRows[alert.key]
         local tracker = trackers[alert.key]
@@ -3987,20 +4549,44 @@ local function WriteDiagnosticSnapshot(diag)
         if tracker and type(tracker.readyAt) == "number" then
             readyIn = tracker.readyAt == 0 and "0" or string.format("%.1f", math.max(0, tracker.readyAt - now))
         end
-        diag:Log("snap", "%s shown=%s active=%s available=%s known=%s ready=%s readyIn=%s duration=%s mode=%s charges=%s/%s",
+        local extras = {}
+        if alert.type == "override-active" then
+            extras[#extras + 1] = "override=" .. ReadDiagnosticOverride(alert.overrideBaseSpellID)
+        elseif alert.type == "resource-cap" or alert.type == "resource-threshold" then
+            local cur, maxP
+            if NDA.ReadPlayerPower then cur, maxP = NDA.ReadPlayerPower(alert.powerType) end
+            if cur ~= nil and maxP ~= nil then
+                extras[#extras + 1] = string.format("power=%s/%s", tostring(cur), tostring(maxP))
+            else
+                extras[#extras + 1] = "power=unknown"
+            end
+        end
+        if alert.requireLivingPet == true then
+            if not petRead then
+                petStatus = FormatPetState(NDA.ReadLivingPet and NDA.ReadLivingPet() or nil)
+                petRead = true
+            end
+            extras[#extras + 1] = "pet=" .. petStatus
+        end
+        local extraSuffix = #extras > 0 and (" " .. table.concat(extras, " ")) or ""
+        diag:Log("snap", "%s type=%s shown=%s active=%s available=%s unknown=%s known=%s ready=%s readyIn=%s duration=%s mode=%s charges=%s/%s%s",
             alert.key,
+            tostring(alert.type or "-"),
             tostring(row and row:IsShown() or false),
             tostring(alertWasActive[alert.key] or false),
             tostring(availability[alert.key]),
+            tostring(unknownMap[alert.key] == true),
             tostring(tracker and tracker.known or false),
             tostring(tracker and tracker.ready),
             readyIn,
             tostring(tracker and tracker.duration or "-"),
             tostring(tracker and tracker.mode or "-"),
             tostring(tracker and tracker.currentCharges or "-"),
-            tostring(tracker and tracker.maxCharges or "-"))
+            tostring(tracker and tracker.maxCharges or "-"),
+            extraSuffix)
     end
 end
+NDA.WriteDiagnosticSnapshot = WriteDiagnosticSnapshot
 
 function NDA:RefreshModuleEvents()
     for event in pairs(registeredModuleEvents) do
@@ -4021,7 +4607,11 @@ function NDA:RefreshModuleEvents()
         if not CORE_EVENTS[event] and not registeredModuleEvents[event]
             and (not PET_BATTLE_EVENTS[event] or SupportsPetBattleEvents()) then
             local ok
-            if PLAYER_UNIT_EVENTS[event] and eventFrame.RegisterUnitEvent then
+            if event == "UNIT_FLAGS" and module.hasLivingPetAlert and eventFrame.RegisterUnitEvent then
+                ok = pcall(eventFrame.RegisterUnitEvent, eventFrame, event, "player", "pet")
+            elseif PET_UNIT_EVENTS[event] and eventFrame.RegisterUnitEvent then
+                ok = pcall(eventFrame.RegisterUnitEvent, eventFrame, event, "pet")
+            elseif PLAYER_UNIT_EVENTS[event] and eventFrame.RegisterUnitEvent then
                 ok = pcall(eventFrame.RegisterUnitEvent, eventFrame, event, "player")
             else
                 ok = pcall(eventFrame.RegisterEvent, eventFrame, event)
@@ -4112,13 +4702,43 @@ function NDA:RunDebug()
             .. "  flash=" .. tostring(db and db.flash))
     end)
     RunDebugLine(4, function()
-        Msg("singleAlertMode=" .. tostring(db and db.singleAlertMode))
+        local now = GetTime and GetTime() or 0
+        local voiceState = self:GetManagedVoiceStateV1()
+        Msg("singleAlertMode=" .. tostring(db and db.singleAlertMode)
+            .. "  voiceActive=" .. tostring(voiceState and voiceState.active or false)
+            .. "  pendingPrio=" .. tostring(voiceState and voiceState.pendingPriority or 0)
+            .. "  petYield=" .. tostring(self.lastPetYieldStatus or "-")
+            .. "  peers=" .. FormatPeerVoiceSummary(now))
     end)
     RunDebugLine(5, function()
         local events = {}
         for event in pairs(registeredModuleEvents) do events[#events + 1] = event end
         table.sort(events)
         Msg("moduleEvents=" .. (#events > 0 and table.concat(events, ",") or "<none>"))
+        if mod and mod.alerts then
+            local unknownMap = mod.state and mod.state.unknown or {}
+            local petStr = mod.hasLivingPetAlert
+                and ("  pet=" .. FormatPetState(NDA.ReadLivingPet and NDA.ReadLivingPet() or nil)) or ""
+            local unkCount = 0
+            for _ in pairs(unknownMap) do unkCount = unkCount + 1 end
+            Msg("alerts=" .. tostring(#mod.alerts) .. "  unknown=" .. tostring(unkCount) .. petStr)
+            for _, alert in ipairs(mod.alerts) do
+                local extra = ""
+                if alert.type == "override-active" then
+                    extra = " override=" .. ReadDiagnosticOverride(alert.overrideBaseSpellID)
+                elseif alert.type == "resource-cap" or alert.type == "resource-threshold" then
+                    local cur, maxP
+                    if NDA.ReadPlayerPower then cur, maxP = NDA.ReadPlayerPower(alert.powerType) end
+                    extra = (cur ~= nil and maxP ~= nil)
+                        and string.format(" power=%s/%s", tostring(cur), tostring(maxP))
+                        or " power=unknown"
+                end
+                if extra ~= "" or unknownMap[alert.key] == true then
+                    Msg("  " .. tostring(alert.key) .. " type=" .. tostring(alert.type)
+                        .. " unknown=" .. tostring(unknownMap[alert.key] == true) .. extra)
+                end
+            end
+        end
     end)
     RunDebugLine(6, function()
         local labels = {}
@@ -4234,9 +4854,31 @@ local function OnEvent(_, event, arg1, ...)
         return
     end
 
-    if PLAYER_UNIT_EVENTS[event] and event ~= "UNIT_SPELLCAST_SUCCEEDED"
-       and arg1 ~= nil and (issecretvalue(arg1) or arg1 ~= "player") then
+    if PET_UNIT_EVENTS[event]
+       and arg1 ~= nil and (issecretvalue(arg1) or arg1 ~= "pet") then
         return
+    end
+
+    if event == "UNIT_HEALTH" then
+        local readPet = NDA.ReadLivingPet
+        if type(readPet) == "function" then
+            local petAlive = readPet()
+            if lastPetAliveKnown and petAlive == lastPetAlive then
+                return
+            end
+            lastPetAlive = petAlive
+            lastPetAliveKnown = true
+        end
+    elseif event == "UNIT_PET" or (event == "UNIT_FLAGS" and not issecretvalue(arg1) and arg1 == "pet") then
+        SyncCachedPetAlive()
+    end
+
+    if PLAYER_UNIT_EVENTS[event] and event ~= "UNIT_SPELLCAST_SUCCEEDED"
+       and arg1 ~= nil then
+        local allowPet = event == "UNIT_FLAGS" and NDA.activeModule and NDA.activeModule.hasLivingPetAlert
+        if issecretvalue(arg1) or (arg1 ~= "player" and not (allowPet and arg1 == "pet")) then
+            return
+        end
     end
 
     -- A due audio wake cannot outrun the coalesced gameplay evaluation.

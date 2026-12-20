@@ -2,6 +2,21 @@
 
 ---
 
+## v12.1.16 — December 20, 2026
+
+### Midnight Hero Procs, Spec Alerts & 11-Locale Voice Audio
+
+- **Override-active Midnight Hero Proc alerts across 11 specs.** Added dedicated `override-active` alerts for `Hammer of Light`, `Reaver's Glaive`, `Coup de Grace`, `Tempest`, `Primordial Storm`, `Ravage`, `Frostbane`, `Festering Scythe`, and `Vampiric Strike`.
+- **New Retail and WoW Forever DPS alerts with 11-locale voice cues.** Added Retail `<=60s` alerts for `Sundering`, `Chomp`, `Slicing Winds`, `Malevolence`, `Thistle Tea`, `Ancestral Swiftness`, and Devourer Demon Hunter, plus WoW Forever alerts for `Ice Lance`, `Reckless Swings`, `Riposte`, `Counterattack`, `Tiger's Fury`, `Chain Lightning`, and opt-in out-of-combat weapon poison/imbue reminders — all with dedicated ElevenLabs voice audio across all 11 supported locales.
+- **Retired obsolete alerts.** Removed retired `Sweeping Strikes` and standalone `Hammer of Wrath` alerts.
+- **Resource cap buffers and charge-cap indicators.** Added Death Knight Rune and Elemental Shaman Maelstrom pre-cap alerts with `0/1` cap buffers, visual-first sub-10s fillers, and `(2/2)` charge-cap suffixes.
+
+### HUD Separation, Voice Coordination & UI Polish
+
+- **Separated default HUD position from Nem: Pet Alerts.** Moved the default DPS HUD vertical offset to `y=115` (with untouched-default migration clearing `NemPetAlerts` at `y=265`).
+- **4-addon voice coordination and pet arbitration.** Added cross-suite 4-addon voice coordination, CRITICAL-protected Pet voice arbitration, `requireLivingPet` gating, and **Mute Already-Ready Spells on Pull**.
+- **Layout, tooltips, and framework upgrades.** Added loadout pills, spell tooltips, `28px` layout and semantic color polish, and phase-locked `NemFramework` breathing, mover, and preview motion with built-in bounded DEFLATE profile import.
+
 ## v12.1.15 — December 19, 2026
 
 ### Reliability & Alert Suppression
