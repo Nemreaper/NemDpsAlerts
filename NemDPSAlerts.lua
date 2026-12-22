@@ -14,7 +14,7 @@ _G.NemDPSAlerts = NemDPSAlerts
 local NDA = NemDPSAlerts
 ns.NDA = NDA
 
-NDA.VERSION = "v12.1.16"
+NDA.VERSION = "v12.1.17"
 NDA.ADDON_NAME = ADDON_NAME
 
 local NDA_ROOT = "Interface\\AddOns\\" .. tostring(ADDON_NAME or "NemDPSAlerts") .. "\\"
@@ -1338,6 +1338,7 @@ function NDA:RegisterSpec(specKey, module)
     end
 
     module.specKey = specKey
+    module.evaluateLabel = "Evaluate:" .. tostring(specKey)
     self.specs[specKey] = module
     self.specIDMap[module.specID] = module
     table.insert(self.specList, module)
@@ -1491,8 +1492,13 @@ function NDA:EvaluateCurrentSpec(cooldownEvent)
         return
     end
 
+    local evalLabel = mod.evaluateLabel
+    if not evalLabel then
+        evalLabel = "Evaluate:" .. tostring(mod.specKey)
+        mod.evaluateLabel = evalLabel
+    end
     local started = DiagnosticsActive() and debugprofilestop and debugprofilestop() or nil
-    local ok, activeAlerts = SafeCall("Evaluate:" .. tostring(mod.specKey), mod.Evaluate, mod, self.db, cooldownEvent)
+    local ok, activeAlerts = SafeCall(evalLabel, mod.Evaluate, mod, self.db, cooldownEvent)
     if not ok or type(activeAlerts) ~= "table" then
         local unknown = {}
         for _, alert in ipairs(mod.alerts or {}) do unknown[alert.key] = true end
@@ -1918,6 +1924,10 @@ local alertWasActive = {}
 local cachedPresentation
 local suspendedUntil, suspendedTimer
 local presentationGeneration = 0
+NDA._displayScratch = {
+    activeSet = {},
+    observedSet = {},
+}
 
 -- E1: Suppress pull-start audio cascades for ordinary cooldown spells already
 -- provably ready before combat from event-maintained state. Visual banners stay
@@ -2309,7 +2319,11 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
         return
     end
 
-    local activeSet = {}
+    local scratch = NDA._displayScratch
+    local activeSet = scratch.activeSet
+    local observedSet = scratch.observedSet
+    wipe(activeSet)
+    wipe(observedSet)
     if activeAlerts then
         for _, k in ipairs(activeAlerts) do
             if type(k) == "table" and k.key then
@@ -2322,10 +2336,13 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
 
     local db = self.db
     -- Plain event-maintained evidence only; expiry callbacks do not Evaluate.
-    cachedPresentation = { module = mod, db = db, active = CopyTable(activeAlerts or {}),
-        unknown = CopyTable(unknown or {}) }
+    -- Invariant: module:Evaluate allocates fresh `active` and `state.unknown`
+    -- tables each run (and Forever's wrapper only writes during Evaluate), and
+    -- nothing mutates either table post-call; holding direct references avoids
+    -- per-update CopyTable garbage while keeping a fresh outer table for the
+    -- staleness identity check after PlayAlertSound.
+    cachedPresentation = { module = mod, db = db, active = activeAlerts, unknown = unknown }
     local presentation, moduleState = cachedPresentation, mod.state
-    local observedSet = {}
     for key in pairs(activeSet) do observedSet[key] = true end
     if db.singleAlertMode then
         local incumbent = singleAlertDisplayKey

@@ -426,10 +426,14 @@ local function ReadLivingPet()
 end
 NDA.ReadLivingPet = ReadLivingPet
 
+function ns._ReadIsInBattle(t)
+    return t.IsInBattle
+end
+
 local function ReadPetBattleSuppression()
     local petBattles = rawget(_G, "C_PetBattles")
     if type(petBattles) ~= "table" then return false end
-    local okFn, isInBattle = pcall(function() return petBattles.IsInBattle end)
+    local okFn, isInBattle = pcall(ns._ReadIsInBattle, petBattles)
     if not okFn then return nil end
     if isInBattle == nil then return false end
     if type(isInBattle) ~= "function" then return nil end

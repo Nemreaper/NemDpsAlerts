@@ -76,7 +76,7 @@ end
 local function RecklessSwings(yOffset, rank)
     return { key = "recklessSwings", label = "%s", spellFallback = "Reckless Swings", text = "%s READY",
         textSpellFallback = "RECKLESS SWINGS", type = "cooldown", spellIDs = { 1329555 }, cooldown = 15,
-        defaultSound = "Ping", soundFile = "Ping.ogg", defaultColor = { r = 1.000, g = 0.420, b = 0.280 },
+        soundFile = "warrior_reckless_swings.ogg", defaultColor = { r = 1.000, g = 0.420, b = 0.280 },
         yOffset = yOffset, priority = NDA.VOICE_PRIO_NORMAL, rank = rank,
         requires = { node = 113636, entry = 141298 } }
 end

@@ -2,6 +2,13 @@
 
 ---
 
+## v12.1.17 — December 22, 2026
+
+### WoW Forever Voice Audio & Hot-Path Performance
+
+- **Dedicated 11-locale voice audio for WoW Forever Warrior `Reckless Swings`.** Shipped dedicated ElevenLabs `Warrior: Reckless Swings` voice clips across all 11 supported locales and wired `Forever/Specs/Warrior.lua` so players on default sound settings hear the dedicated voice cue instead of the placeholder `Ping` fallback shipped in `v12.1.16`.
+- **Reduced hot-path table and closure allocations during combat evaluation.** Removed redundant `CopyTable` copies and reused scratch sets in `UpdateAlertDisplay` (preserving the staleness identity check), hoisted the `C_PetBattles.IsInBattle` field reader in `NemRotationEngine.lua`, and cached per-spec `Evaluate:<specKey>` error labels.
+
 ## v12.1.16 — December 20, 2026
 
 ### Midnight Hero Procs, Spec Alerts & 11-Locale Voice Audio
