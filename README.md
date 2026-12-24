@@ -2,7 +2,7 @@
 
 High-visibility rotational alerts, short cooldown readiness, safe resource caps, and voice cues for all 27 WoW DPS specs (Retail and WoW Forever).
 
-[Download on CurseForge](https://www.curseforge.com/wow/addons/nem-dps-alerts) · [Download GitHub ZIP (v12.1.17)](https://github.com/Nemreaper/NemDpsAlerts/releases/latest) · [Nem's Nexus Discord](https://discord.gg/jCp23AmQ6P)
+[Download on CurseForge](https://www.curseforge.com/wow/addons/nem-dps-alerts) · [Download GitHub ZIP (v12.1.18)](https://github.com/Nemreaper/NemDpsAlerts/releases/latest) · [Nem's Nexus Discord](https://discord.gg/jCp23AmQ6P)
 
 ![Nem: DPS Alerts](images/cover.png)
 
@@ -17,7 +17,7 @@ High-visibility rotational alerts, short cooldown readiness, safe resource caps,
 
 ## Download and install
 
-Latest release: **v12.1.17** (see [CHANGELOG.md](CHANGELOG.md)).
+Latest release: **v12.1.18** (see [CHANGELOG.md](CHANGELOG.md)).
 
 - **CurseForge (recommended):** Install from [CurseForge](https://www.curseforge.com/wow/addons/nem-dps-alerts).
 - **Manual ZIP:** Download the latest `.zip` from [GitHub Releases](https://github.com/Nemreaper/NemDpsAlerts/releases/latest) and extract `NemDpsAlerts` into your `Interface/AddOns/` folder.

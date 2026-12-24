@@ -29,9 +29,13 @@ local function SafeNumber(value)
     return value
 end
 
+local function IndexField(tbl, key)
+    return tbl[key]
+end
+
 local function ReadField(value, key)
     if not IsAccessible(value) then return nil end
-    local ok, field = pcall(function() return value[key] end)
+    local ok, field = pcall(IndexField, value, key)
     if not ok or not IsAccessible(field) then return nil end
     return field
 end
@@ -63,31 +67,33 @@ end
 
 -- Read fields independently. A secrecy predicate describes potentially secret
 -- fields and must not discard the readable capacity/activity channels.
-local function ReadCooldown(spellID, cooldownEvent)
+local function ReadCooldown(spellID, cooldownEvent, out)
     local info = ReadSpellInfo("GetSpellCooldown", spellID)
     local onGCD
     if cooldownEvent == true then onGCD = SafeBoolean(ReadField(info, "isOnGCD")) end
-    return {
-        start = SafeNumber(ReadField(info, "startTime")),
-        duration = ReadDuration(ReadField(info, "duration")),
-        active = SafeBoolean(ReadField(info, "isActive")),
-        enabled = SafeBoolean(ReadField(info, "isEnabled")),
-        onGCD = onGCD,
-    }
+    local result = out or {}
+    result.start = SafeNumber(ReadField(info, "startTime"))
+    result.duration = ReadDuration(ReadField(info, "duration"))
+    result.active = SafeBoolean(ReadField(info, "isActive"))
+    result.enabled = SafeBoolean(ReadField(info, "isEnabled"))
+    result.onGCD = onGCD
+    result.current = nil
+    result.maximum = nil
+    return result
 end
 
-local function ReadCharges(spellID)
+local function ReadCharges(spellID, out)
     local info = ReadSpellInfo("GetSpellCharges", spellID)
     local rawCurrent = ReadField(info, "currentCharges")
     local current = SafeNumber(rawCurrent)
-    return {
-        current = current,
-        malformedCurrent = rawCurrent ~= nil and current == nil,
-        maximum = SafeNumber(ReadField(info, "maxCharges")),
-        start = SafeNumber(ReadField(info, "cooldownStartTime")),
-        duration = ReadDuration(ReadField(info, "cooldownDuration")),
-        active = SafeBoolean(ReadField(info, "isActive")),
-    }
+    local result = out or {}
+    result.current = current
+    result.malformedCurrent = rawCurrent ~= nil and current == nil
+    result.maximum = SafeNumber(ReadField(info, "maxCharges"))
+    result.start = SafeNumber(ReadField(info, "cooldownStartTime"))
+    result.duration = ReadDuration(ReadField(info, "cooldownDuration"))
+    result.active = SafeBoolean(ReadField(info, "isActive"))
+    return result
 end
 
 local function IsKnownSpell(spellID)
@@ -116,28 +122,50 @@ local function AnyKnownSpell(spellIDs)
     return nil
 end
 
+local EMPTY_TABLE = {}
+local obsSeen = {}
+local obsFamily = {}
+local obsSuppressed = {}
+local obsIds = {}
+
+local function WipeTable(t)
+    for k in pairs(t) do t[k] = nil end
+    return t
+end
+
 -- Availability and read identity are different claims. A distinct knownSpellIDs
 -- prerequisite still gates the alert; it is never substituted as a cooldown ID.
 -- Resolve only documented family overrides, deduplicate shared identities, and
 -- require every remaining known member (not an any-ready OR).
-local function ObservedSpellIDs(spellIDs, chargePhaseSpellIDs, suppressedOverrideSpellIDs)
-    local ids, seen, family, suppressedSet = {}, {}, {}, nil
-    local unknown, suppressed = false, false
-    for _, id in ipairs(spellIDs) do family[id] = true end
-    -- Explicit shared-charge phases extend only the resolution domain. They
-    -- neither grant availability nor OR together independent ready samples.
-    for _, id in ipairs(chargePhaseSpellIDs or {}) do family[id] = true end
-    if suppressedOverrideSpellIDs then
-        suppressedSet = {}
-        for _, id in ipairs(suppressedOverrideSpellIDs) do suppressedSet[id] = true end
+local function ObservedSpellIDs(spellIDs, chargePhaseSpellIDs, suppressedOverrideSpellIDs,
+    prebuiltFamily, prebuiltSuppressed, outIds)
+    local ids = WipeTable(outIds or obsIds)
+    local seen = WipeTable(obsSeen)
+    local family = prebuiltFamily
+    if not family then
+        family = WipeTable(obsFamily)
+        for i = 1, #spellIDs do family[spellIDs[i]] = true end
+        -- Explicit shared-charge phases extend only the resolution domain. They
+        -- neither grant availability nor OR together independent ready samples.
+        if chargePhaseSpellIDs then
+            for i = 1, #chargePhaseSpellIDs do family[chargePhaseSpellIDs[i]] = true end
+        end
     end
-    for _, id in ipairs(spellIDs) do
+    local suppressedSet = prebuiltSuppressed
+    if not suppressedSet and suppressedOverrideSpellIDs then
+        suppressedSet = WipeTable(obsSuppressed)
+        for i = 1, #suppressedOverrideSpellIDs do suppressedSet[suppressedOverrideSpellIDs[i]] = true end
+    end
+    local unknown, suppressed = false, false
+    local getOverride = C_Spell and type(C_Spell.GetOverrideSpell) == "function" and C_Spell.GetOverrideSpell or nil
+    for i = 1, #spellIDs do
+        local id = spellIDs[i]
         local known = IsKnownSpell(id)
         if known == nil then unknown = true end
         if known == true then
             local resolved = id
-            if C_Spell and type(C_Spell.GetOverrideSpell) == "function" then
-                local ok, override = pcall(C_Spell.GetOverrideSpell, id)
+            if getOverride then
+                local ok, override = pcall(getOverride, id)
                 override = ok and SafeNumber(override) or nil
                 if override and suppressedSet and suppressedSet[override] then
                     suppressed = true
@@ -309,11 +337,31 @@ function CT:CreateSet(alerts)
     for _, alert in ipairs(alerts) do
         if alert.type == "cooldown" or alert.type == "charge-cap" then
             local castIDs = alert.castSpellIDs or alert.spellIDs
+            local familySet = {}
+            for i = 1, #alert.spellIDs do familySet[alert.spellIDs[i]] = true end
+            if alert.chargePhaseSpellIDs then
+                for i = 1, #alert.chargePhaseSpellIDs do familySet[alert.chargePhaseSpellIDs[i]] = true end
+            end
+            local suppressedSet
+            if alert.suppressedOverrideSpellIDs then
+                suppressedSet = {}
+                for i = 1, #alert.suppressedOverrideSpellIDs do
+                    suppressedSet[alert.suppressedOverrideSpellIDs[i]] = true
+                end
+            end
             local tracker = {
                 key = alert.key, mode = alert.type == "charge-cap" and "charge-cap" or "spell-ready",
                 spellIDs = alert.spellIDs, castSpellIDs = castIDs, baseDuration = alert.cooldown or alert.recharge,
                 chargePhaseSpellIDs = alert.chargePhaseSpellIDs,
                 suppressedOverrideSpellIDs = alert.suppressedOverrideSpellIDs,
+                _familySet = familySet,
+                _suppressedSet = suppressedSet,
+                _resolvedBuf = {},
+                _proofA = {}, _proofB = {},
+                _cdSamplesA = {}, _cdSamplesB = {},
+                _cdPoolA = {}, _cdPoolB = {},
+                _chSamplesA = {}, _chSamplesB = {},
+                _chPoolA = {}, _chPoolB = {},
                 readyAt = 0, available = false, known = false, set = set,
             }
             set.trackers[alert.key] = tracker
@@ -481,43 +529,100 @@ local function ReadTownSuppression()
     return ReadBooleanCall(IsResting)
 end
 
-function CT:Seed(tracker, cooldownEvent, cooldownOnly, chargeEvent)
+local function EnsureTrackerBuffers(tracker)
+    if not tracker._proofA then
+        tracker._resolvedBuf = {}
+        tracker._proofA, tracker._proofB = {}, {}
+        tracker._cdSamplesA, tracker._cdSamplesB = {}, {}
+        tracker._cdPoolA, tracker._cdPoolB = {}, {}
+        tracker._chSamplesA, tracker._chSamplesB = {}, {}
+        tracker._chPoolA, tracker._chPoolB = {}, {}
+    end
+end
+
+local function CopyCooldownEntry(dst, src)
+    if src then
+        dst.start = src.start
+        dst.duration = src.duration
+        dst.active = src.active
+        dst.enabled = src.enabled
+        dst.onGCD = src.onGCD
+        dst.current = src.current
+        dst.maximum = src.maximum
+    else
+        dst.start = nil
+        dst.duration = nil
+        dst.active = nil
+        dst.enabled = nil
+        dst.onGCD = nil
+        dst.current = nil
+        dst.maximum = nil
+    end
+    return dst
+end
+
+local function PoolEntry(pool, spellID)
+    local entry = pool[spellID]
+    if not entry then
+        entry = {}
+        pool[spellID] = entry
+    end
+    return entry
+end
+
+function CT:Seed(tracker, cooldownEvent, cooldownOnly, chargeEvent, arming)
     if not tracker or tracker.available ~= true then return false end
+    EnsureTrackerBuffers(tracker)
     local ready, chosen, expiry
     local spellIDs, unknown, suppressedOverride = ObservedSpellIDs(
-        tracker.spellIDs, tracker.chargePhaseSpellIDs, tracker.suppressedOverrideSpellIDs)
+        tracker.spellIDs, tracker.chargePhaseSpellIDs, tracker.suppressedOverrideSpellIDs,
+        tracker._familySet, tracker._suppressedSet, tracker._resolvedBuf)
     if suppressedOverride then
         tracker.ready = false
         tracker.known = true
         tracker.resolvedSpellIDs = spellIDs
         return true
     end
-    local readyProof, cooldownSamples = {}, {}
+    local useB = (tracker.readyProof == tracker._proofA)
+    local readyProof = WipeTable(useB and tracker._proofB or tracker._proofA)
+    local cooldownSamples = WipeTable(useB and tracker._cdSamplesB or tracker._cdSamplesA)
+    local cdPool = useB and tracker._cdPoolB or tracker._cdPoolA
     local previousCharges = tracker.chargeSamples
     cooldownOnly = cooldownOnly or cooldownEvent == true
-    if tracker.mode == "charge-cap" and not cooldownOnly then tracker.chargeSamples = {} end
-    for _, spellID in ipairs(spellIDs) do
-        local info, retainedCooldown
+    local nextChargeSamples, chPool
+    if tracker.mode == "charge-cap" and not cooldownOnly then
+        local useChB = (previousCharges == tracker._chSamplesA)
+        nextChargeSamples = WipeTable(useChB and tracker._chSamplesB or tracker._chSamplesA)
+        chPool = useChB and tracker._chPoolB or tracker._chPoolA
+    end
+    local now = GetTime()
+    for i = 1, #spellIDs do
+        local spellID = spellIDs[i]
+        local info, retainedCooldown, provenReady
+        local cdEntry
         if tracker.mode == "charge-cap" then
             if cooldownOnly then
-                info = tracker.chargeSamples and tracker.chargeSamples[spellID] or {}
+                info = previousCharges and previousCharges[spellID] or EMPTY_TABLE
             else
-                info = ReadCharges(spellID)
-                tracker.chargeSamples[spellID] = info
+                info = ReadCharges(spellID, PoolEntry(chPool, spellID))
+                nextChargeSamples[spellID] = info
             end
         else
-            info = ReadCooldown(spellID, cooldownEvent)
+            cdEntry = PoolEntry(cdPool, spellID)
+            info = ReadCooldown(spellID, cooldownEvent, cdEntry)
         end
         if tracker.mode == "charge-cap" and info.maximum == 1 then
             local previous = previousCharges and previousCharges[spellID]
-            local cooldown = tracker.cooldownSamples and tracker.cooldownSamples[spellID]
+            local prevCooldown = tracker.cooldownSamples and tracker.cooldownSamples[spellID]
+            cdEntry = PoolEntry(cdPool, spellID)
             -- Reconfirming the same capacity/identity is not a cooldown source.
             -- Keep even UNKNOWN/negative samples until their own event or wake.
             retainedCooldown = chargeEvent and previous and previous.maximum == 1
+            local cooldown
             if retainedCooldown then
-                cooldown = cooldown or {} -- failed cooldown authority stays UNKNOWN
+                cooldown = CopyCooldownEntry(cdEntry, prevCooldown)
             else
-                cooldown = ReadCooldown(spellID, cooldownEvent)
+                cooldown = ReadCooldown(spellID, cooldownEvent, cdEntry)
             end
             cooldown.current, cooldown.maximum = info.current, info.maximum
             cooldownSamples[spellID] = cooldown
@@ -525,16 +630,31 @@ function CT:Seed(tracker, cooldownEvent, cooldownOnly, chargeEvent)
         end
         if tracker.mode == "spell-ready" or info.maximum == 1 then
             local previous = tracker.cooldownSamples and tracker.cooldownSamples[spellID]
-            -- A qualified GCD replaces the API tuple, not an independently
-            -- observed ability deadline. Keep its identity-bound negative proof
-            -- (even when already due); only the due wake may reobserve readiness.
-            if info.onGCD == true and info.enabled == true
-                and (not info.duration or info.duration <= MAX_TRACKED_DURATION + DURATION_EPSILON)
-                and tracker.readyProof and tracker.readyProof[spellID] == false
+            local hasProvenRunning = tracker.readyProof and tracker.readyProof[spellID] == false
                 and previous and previous.start and previous.start > 0
                 and previous.duration and previous.duration > 0
-                and tracker.readyAt and tracker.readyAt > 0 then
-                info, retainedCooldown = previous, true
+                and tracker.readyAt and tracker.readyAt > 0
+            -- A qualified GCD replaces the API tuple, not an independently
+            -- observed ability deadline. Retain negative proof while the proven
+            -- deadline is still ahead, and recover readiness once it has elapsed.
+            if info.onGCD == true and info.enabled == true
+                and (not info.duration or info.duration <= MAX_TRACKED_DURATION + DURATION_EPSILON)
+                and hasProvenRunning then
+                if previous.start + previous.duration <= now then
+                    provenReady = true
+                else
+                    info = CopyCooldownEntry(cdEntry, previous)
+                    retainedCooldown = true
+                end
+            elseif not arming and info.onGCD == nil and info.enabled == true and info.active == true
+                and info.start and info.start > 0
+                and info.duration and info.duration > 0
+                and info.duration <= AMBIGUOUS_COOLDOWN_MAX
+                and hasProvenRunning
+                and previous.start + previous.duration <= now then
+                -- Wake or non-event read during an overlapping unrelated GCD
+                -- after a proven non-GCD cooldown deadline has elapsed.
+                provenReady = true
             end
             cooldownSamples[spellID] = info
         end
@@ -542,7 +662,9 @@ function CT:Seed(tracker, cooldownEvent, cooldownOnly, chargeEvent)
         -- max-one must continue listening to its cooldown observation channel.
         if not chosen then chosen = info end
         local sample
-        if retainedCooldown then
+        if provenReady then
+            sample = true
+        elseif retainedCooldown then
             sample = tracker.readyProof and tracker.readyProof[spellID]
         else
             sample = SampleReady(tracker, info, spellID)
@@ -556,6 +678,7 @@ function CT:Seed(tracker, cooldownEvent, cooldownOnly, chargeEvent)
         end
     end
     if ready == true and unknown then ready = nil end
+    if nextChargeSamples then tracker.chargeSamples = nextChargeSamples end
     tracker.readyProof, tracker.resolvedSpellIDs = readyProof, spellIDs
     tracker.cooldownSamples = cooldownSamples
     if chosen then
@@ -621,17 +744,31 @@ local function CooldownScope(tracker, spellID, baseSpellID, category, recovery)
     local rec, recoveryKnown = EventNumber(recovery)
     if (spellKnown and spell == nil) or rec == GLOBAL_RECOVERY_CATEGORY then return true, true end
     -- Match authored base/family IDs and the last resolved observation identity.
-    for _, id in ipairs(tracker.spellIDs) do
+    local ids = tracker.spellIDs
+    for i = 1, #ids do
+        local id = ids[i]
         if id == spell or id == base then return true, true end
     end
-    for _, id in ipairs(tracker.resolvedSpellIDs or {}) do
-        if id == spell or id == base then return true, true end
+    local resolved = tracker.resolvedSpellIDs
+    if resolved then
+        for i = 1, #resolved do
+            local id = resolved[i]
+            if id == spell or id == base then return true, true end
+        end
     end
-    for _, id in ipairs(tracker.chargePhaseSpellIDs or {}) do
-        if id == spell or id == base then return true, true end
+    local phases = tracker.chargePhaseSpellIDs
+    if phases then
+        for i = 1, #phases do
+            local id = phases[i]
+            if id == spell or id == base then return true, true end
+        end
     end
-    for _, id in ipairs(tracker.castSpellIDs or {}) do
-        if id == spell or id == base then return true, false end
+    local casts = tracker.castSpellIDs
+    if casts then
+        for i = 1, #casts do
+            local id = casts[i]
+            if id == spell or id == base then return true, false end
+        end
     end
     if not (spellKnown and baseKnown and categoryKnown and recoveryKnown)
         or (cat and cat ~= 0) or (rec and rec ~= 0) then return true, false end
@@ -707,7 +844,7 @@ function CT:Arm(tracker)
     -- Cast/charge event order and instant refunds must both resolve from the
     -- current sample. Never decrement or substitute a reconstructed duration.
     if not tracker then return false end
-    local result = self:Seed(tracker)
+    local result = self:Seed(tracker, false, false, false, true)
     self:Reschedule(tracker.set)
     return result
 end
@@ -929,10 +1066,14 @@ function NDA:RegisterRotationSpec(specKey, config)
         alert.soundDisplayFallback = source.cue or source.spellFallback or source.label
         alert.soundFile = source.soundFile
 
-        defaults[alert.key .. "Enabled"] = source.enabled ~= false
-        defaults[alert.key .. "SoundEnabled"] = source.soundEnabled ~= false
+        alert._enabledKey = alert.key .. "Enabled"
+        alert._alertTextKey = alert.key .. "AlertText"
+        alert._soundEnabledKey = alert.key .. "SoundEnabled"
+        alert._soundNameKey = alert.key .. "SoundName"
+        defaults[alert._enabledKey] = source.enabled ~= false
+        defaults[alert._soundEnabledKey] = source.soundEnabled ~= false
         defaults[alert.key .. "TimerShown"] = false
-        if source.defaultSoundName then defaults[alert.key .. "SoundName"] = source.defaultSoundName end
+        if source.defaultSoundName then defaults[alert._soundNameKey] = source.defaultSoundName end
         alerts[#alerts + 1] = alert
     end
 
@@ -1067,7 +1208,11 @@ function NDA:RegisterRotationSpec(specKey, config)
                 CT:InvalidateSet(self.trackers, "restricted player cast ID")
                 return
             end
-            local ok, trackers = pcall(function() return self.trackers.castTrackers and self.trackers.castTrackers[arg3] end)
+            local castTrackers = self.trackers.castTrackers
+            local ok, trackers = true, nil
+            if castTrackers then
+                ok, trackers = pcall(IndexField, castTrackers, arg3)
+            end
             if not ok then return end
             if trackers then
                 for _, tracker in ipairs(trackers) do
@@ -1140,7 +1285,7 @@ function NDA:RegisterRotationSpec(specKey, config)
             local isOOCOnly = alert.oocOnly == true or alert.type == "weapon-enchant"
             local phaseAllowed = (isOOCOnly and combat == false)
                 or (not isOOCOnly and (combat == true or db.combatOnly == false))
-            if phaseAllowed and db[alert.key .. "Enabled"] ~= false and self.state.availability[alert.key] == true then
+            if phaseAllowed and db[alert._enabledKey or (alert.key .. "Enabled")] ~= false and self.state.availability[alert.key] == true then
                 local show = false
                 if alert.requireLivingPet == true then
                     if not livingPetRead then
@@ -1193,7 +1338,7 @@ function NDA:RegisterRotationSpec(specKey, config)
                         end
                     end
                 end
-            elseif phaseAllowed and db[alert.key .. "Enabled"] ~= false and self.state.availability[alert.key] == nil then
+            elseif phaseAllowed and db[alert._enabledKey or (alert.key .. "Enabled")] ~= false and self.state.availability[alert.key] == nil then
                 self.state.unknown[alert.key] = true
             end
         end

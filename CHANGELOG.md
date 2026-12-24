@@ -2,6 +2,19 @@
 
 ---
 
+## v12.1.18 — December 23, 2026
+
+### Rotation Tracking & Combat Performance
+
+- **Fixed cooldown alerts staying hidden after an overlapping GCD.** Cooldown alerts whose proven timer expires while an unrelated Global Cooldown is active now recover readiness on schedule instead of waiting for a later cooldown event.
+- **Enhancement Shaman — Surging Totem tracking fix.** Updated `Surging Totem` to its 60-second base cooldown with `HIGH` voice priority and suppressed the alert while its temporary override spell (`1221348`) is active.
+- **Reduced combat garbage collection and animation churn.** Pooled per-tracker cooldown and charge evaluation buffers, cached saved-variable lookup keys, skipped empty sound-candidate allocations, and added a zero-allocation playback guard in `SyncBreathingPlayback` so unchanged alert animations do not re-trigger every evaluation.
+
+### Diagnostics, AddOn List & Visual Polish
+
+- **Hardened `/nemd` diagnostics for Patch 12.1 secret values.** Added `canaccessvalue` guards on log format templates and stringified values, and safely coerced non-string/non-number log arguments in Lua 5.1.
+- **Combat AddOn category and V4A icon refresh.** Added `## Category-enUS: Combat` to both Retail and WoW Forever `.toc` files for clean AddOn-list grouping, updated `Media/logo.tga` to the V4A recolored icon, and synced the `NemFramework` fallback media path.
+
 ## v12.1.17 — December 22, 2026
 
 ### WoW Forever Voice Audio & Hot-Path Performance

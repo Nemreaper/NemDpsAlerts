@@ -14,7 +14,7 @@ _G.NemDPSAlerts = NemDPSAlerts
 local NDA = NemDPSAlerts
 ns.NDA = NDA
 
-NDA.VERSION = "v12.1.17"
+NDA.VERSION = "v12.1.18"
 NDA.ADDON_NAME = ADDON_NAME
 
 local NDA_ROOT = "Interface\\AddOns\\" .. tostring(ADDON_NAME or "NemDPSAlerts") .. "\\"
@@ -1924,9 +1924,11 @@ local alertWasActive = {}
 local cachedPresentation
 local suspendedUntil, suspendedTimer
 local presentationGeneration = 0
+local lastBreathGroup, lastBreathStyle, lastBreathEnabled, lastBreathMask
 NDA._displayScratch = {
     activeSet = {},
     observedSet = {},
+    activeTiers = {},
 }
 
 -- E1: Suppress pull-start audio cascades for ordinary cooldown spells already
@@ -1969,8 +1971,8 @@ ReplayPresentation = function()
 end
 
 local function HasEnabledAlertSound(db, alert)
-    if not db or not alert or db[alert.key .. "SoundEnabled"] == false then return false end
-    local soundName = db[alert.key .. "SoundName"] or alert.defaultSound
+    if not db or not alert or db[alert._soundEnabledKey or (alert.key .. "SoundEnabled")] == false then return false end
+    local soundName = db[alert._soundNameKey or (alert.key .. "SoundName")] or alert.defaultSound
     if type(soundName) ~= "string" then return false end
     soundName = NormalizeSoundName(soundName)
     return soundName ~= "" and soundName ~= "None" and soundName ~= "Mute"
@@ -2171,6 +2173,7 @@ function NDA:ApplyDisplaySettings()
     end
 
     if breathGroup then
+        lastBreathMask = nil
         breathGroup:Configure(db.flashStyle or "pulse", db.flash ~= false)
     end
 
@@ -2193,14 +2196,52 @@ function NDA:ApplyDisplaySettings()
     if self.RefreshPreview then self.RefreshPreview() end
 end
 
-local function SyncBreathingPlayback(db, activeTiers)
+local function BreathTierMask(activeTiers)
+    if type(activeTiers) ~= "table" then return 0 end
+    local mask = 0
+    if activeTiers[1] then mask = mask + 1 end
+    if activeTiers[2] then mask = mask + 2 end
+    if activeTiers[3] then mask = mask + 4 end
+    if activeTiers[4] then mask = mask + 8 end
+    return mask
+end
+
+local function ActiveBreathTiersPlaying(group, activeTiers)
+    local tiers = group and group.tiers
+    if type(tiers) ~= "table" then return true end
+    for tierId = 1, 4 do
+        if activeTiers[tierId] then
+            local entry = tiers[tierId]
+            local ag = entry and entry.ag
+            if ag and ag.IsPlaying and not ag:IsPlaying() then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+local function SyncBreathingPlayback(db, activeTiers, force)
     if not breathGroup then return end
     local style = (db and db.flashStyle) or "pulse"
     local enabled = (not db) or (db.flash ~= false)
+    local mask = BreathTierMask(activeTiers)
+    local shouldPlay = mask ~= 0 and enabled and style ~= "static"
+    if not force
+        and lastBreathGroup == breathGroup
+        and lastBreathStyle == style
+        and lastBreathEnabled == enabled
+        and lastBreathMask == mask
+        and (not shouldPlay or ActiveBreathTiersPlaying(breathGroup, activeTiers)) then
+        return
+    end
+    lastBreathGroup = breathGroup
+    lastBreathStyle = style
+    lastBreathEnabled = enabled
+    lastBreathMask = mask
     breathGroup:Configure(style, enabled)
     breathGroup:SyncActiveTiers(activeTiers)
-    local anyActive = type(activeTiers) == "table" and next(activeTiers) ~= nil
-    if anyActive and enabled and style ~= "static" then
+    if shouldPlay then
         breathGroup:Play()
     else
         breathGroup:Stop()
@@ -2211,6 +2252,7 @@ function NDA:ApplyFlashAnimationToRow(row)
     local db = self.db or CORE_DEFAULTS
     if breathGroup and row and row.alertDef then
         local tier = row.alertDef.priority or VOICE_PRIO_NORMAL
+        lastBreathMask = nil
         breathGroup:AttachRow(row, tier)
         breathGroup:Configure(db.flashStyle or "pulse", db.flash ~= false)
         return
@@ -2232,7 +2274,7 @@ function NDA:ApplyFlashStyle()
                 activeTiers[tier] = true
             end
         end
-        SyncBreathingPlayback(db, activeTiers)
+        SyncBreathingPlayback(db, activeTiers, true)
     end
 end
 
@@ -2301,7 +2343,7 @@ function NDA:ClearActiveAlerts()
         UI.DissolveFrame(row, { immediate = true })
         row:Hide()
     end
-    SyncBreathingPlayback(self.db or CORE_DEFAULTS, {})
+    SyncBreathingPlayback(self.db or CORE_DEFAULTS, {}, true)
     wipe(alertWasActive)
     singleAlertDisplayKey = nil
 end
@@ -2389,11 +2431,12 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
         singleAlertDisplayKey = nil
     end
 
-    local soundCandidates = {}
-    local activeTiers = {}
+    local soundCandidates = nil
+    local activeTiers = scratch.activeTiers
+    wipe(activeTiers)
     for alertIndex, alert in ipairs(mod.alerts) do
         local key = alert.key
-        local isEnabled = (db[key .. "Enabled"] ~= false)
+        local isEnabled = (db[alert._enabledKey or (key .. "Enabled")] ~= false)
         local isActive = activeSet[key] and isEnabled
 
         local row = self:GetOrCreateAlertRow(alert)
@@ -2406,6 +2449,7 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
             end
 
             if not alertWasActive[key] and HasEnabledAlertSound(db, alert) then
+                soundCandidates = soundCandidates or {}
                 soundCandidates[#soundCandidates + 1] = {
                     alert = alert,
                     priority = tier,
@@ -2413,7 +2457,7 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
                     order = alertIndex,
                 }
             end
-            local customText = db[key .. "AlertText"]
+            local customText = db[alert._alertTextKey or (key .. "AlertText")]
             local displayText
             if customText and customText ~= "" then
                 displayText = customText
@@ -2449,7 +2493,7 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
     end
 
 
-    if #soundCandidates > 0 and not self.testMode then
+    if soundCandidates and #soundCandidates > 0 and not self.testMode then
         table.sort(soundCandidates, function(left, right)
             if left.priority == right.priority then return left.order < right.order end
             return left.priority > right.priority
