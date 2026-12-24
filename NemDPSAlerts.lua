@@ -14,7 +14,7 @@ _G.NemDPSAlerts = NemDPSAlerts
 local NDA = NemDPSAlerts
 ns.NDA = NDA
 
-NDA.VERSION = "v12.1.18"
+NDA.VERSION = "v12.1.19"
 NDA.ADDON_NAME = ADDON_NAME
 
 local NDA_ROOT = "Interface\\AddOns\\" .. tostring(ADDON_NAME or "NemDPSAlerts") .. "\\"
@@ -1497,7 +1497,8 @@ function NDA:EvaluateCurrentSpec(cooldownEvent)
         evalLabel = "Evaluate:" .. tostring(mod.specKey)
         mod.evaluateLabel = evalLabel
     end
-    local started = DiagnosticsActive() and debugprofilestop and debugprofilestop() or nil
+    local started = DiagnosticsActive() and _G.NemDiagnostics and _G.NemDiagnostics.verbose == true
+        and debugprofilestop and debugprofilestop() or nil
     local ok, activeAlerts = SafeCall(evalLabel, mod.Evaluate, mod, self.db, cooldownEvent)
     if not ok or type(activeAlerts) ~= "table" then
         local unknown = {}
@@ -2187,6 +2188,8 @@ function NDA:ApplyDisplaySettings()
         -- Apply color
         local col = (db.alertColors and db.alertColors[key]) or row.defaultColor or { r = 1, g = 1, b = 1 }
         row.text:SetTextColor(col.r or 1, col.g or 1, col.b or 1, 1)
+        row._lastText = nil
+        row._lastR, row._lastG, row._lastB = nil, nil, nil
 
         -- Update breathing tier attachment
         self:ApplyFlashAnimationToRow(row)
@@ -2466,10 +2469,17 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
                 local suffix = (not self.testMode) and FormatChargeCapSuffix(db, mod, alert) or nil
                 displayText = Decorate(suffix and (baseText .. " " .. suffix) or baseText)
             end
-            row.text:SetText(displayText)
+            if row._lastText ~= displayText then
+                row.text:SetText(displayText)
+                row._lastText = displayText
+            end
 
             local col = (db.alertColors and db.alertColors[key]) or alert.defaultColor or { r = 1, g = 1, b = 1 }
-            row.text:SetTextColor(col.r or 1, col.g or 1, col.b or 1, 1)
+            local r, g, b = col.r or 1, col.g or 1, col.b or 1
+            if row._lastR ~= r or row._lastG ~= g or row._lastB ~= b then
+                row.text:SetTextColor(r, g, b, 1)
+                row._lastR, row._lastG, row._lastB = r, g, b
+            end
 
             if not row:IsShown() or UI.IsFrameDissolving(row) then
                 UI.RiseFrame(row)
@@ -4869,7 +4879,8 @@ local function InitializeAddon(final)
 end
 
 local function OnEvent(_, event, arg1, ...)
-    local started = DiagnosticsActive() and debugprofilestop and debugprofilestop() or nil
+    local started = DiagnosticsActive() and _G.NemDiagnostics and _G.NemDiagnostics.verbose == true
+        and debugprofilestop and debugprofilestop() or nil
 
     if event == "ADDON_LOADED" then
         if arg1 == ADDON_NAME then InitializeAddon(false) end
@@ -4990,11 +5001,7 @@ local function OnEvent(_, event, arg1, ...)
             NDA.CooldownTracker:InvalidateEvent(module.trackers, event, arg1, ...)
         end
     end
-    if event == "SPELL_UPDATE_COOLDOWN" then
-        NDA:EvaluateCurrentSpec(true)
-    else
-        NDA:ScheduleEvaluate()
-    end
+    NDA:ScheduleEvaluate()
 
     if started then
         NDADiag:Log("perf", "event=%s spec=%s ms=%.3f", event,

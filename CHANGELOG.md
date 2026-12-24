@@ -2,6 +2,19 @@
 
 ---
 
+## v12.1.19 — December 24, 2026
+
+### Rotation Tracking & Combat Reliability
+
+- **Preserved ready alerts across Global Cooldowns.** Already-ready alerts no longer lose their proven ready state when an ambiguous mid-GCD update arrives before the next cooldown event.
+- **Improved cooldown recovery and proc resets during GCDs.** Cooldowns that finish or reset via procs while a Global Cooldown is active now recover readiness immediately, while freshly cast spells wait for their real cooldown sample before reporting ready again.
+- **Fixed chained cooldown wake-ups.** Tracking multiple simultaneous cooldowns (including with **Mute Already-Ready Spells on Pull**) now reschedules the next wake timer after each expiry instead of stopping after the first cooldown finishes.
+- **Instant override spell re-seeding on Retail.** Added `COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED` tracking so base and override spell alerts re-evaluate immediately when a spell override changes.
+
+### Combat Performance
+
+- **Coalesced cooldown evaluations and cached row rendering.** Batched `SPELL_UPDATE_COOLDOWN` bursts into a single per-frame evaluation, cached alert row text and colors to skip redundant font-string updates, and restricted `debugprofilestop` timing overhead to verbose `/nemd` diagnostic sessions.
+
 ## v12.1.18 — December 23, 2026
 
 ### Rotation Tracking & Combat Performance

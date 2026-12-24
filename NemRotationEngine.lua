@@ -328,6 +328,7 @@ function CT:Reschedule(set)
                 CT:Seed(tracker)
             end
         end
+        CT:Reschedule(set)
         if NDA.ScheduleEvaluate then NDA:ScheduleEvaluate() end
     end)
 end
@@ -402,6 +403,7 @@ function CT:InvalidateSet(set)
         tracker.currentCharges, tracker.maxCharges = nil, nil
         tracker.chargeSamples, tracker.cooldownSamples = nil, nil
         tracker.readyProof, tracker.resolvedSpellIDs = nil, nil
+        tracker.awaitCooldown = nil
     end
     if self.activeSet == set then InvalidateWake() end
 end
@@ -413,6 +415,7 @@ function CT:SetAvailable(tracker, available)
         tracker.known, tracker.ready, tracker.readyAt = false, nil, 0
         tracker.chargeSamples, tracker.cooldownSamples = nil, nil
         tracker.readyProof, tracker.resolvedSpellIDs = nil, nil
+        tracker.awaitCooldown = nil
     end
 end
 
@@ -434,10 +437,12 @@ local function SampleReady(tracker, info, spellID)
     if info.enabled == false then return false end
     if info.enabled ~= true then return nil end
     if info.onGCD == true then
-        -- An event-qualified GCD does not consume previously proven readiness.
-        -- Running deadlines are retained separately by Seed, never revived here.
+        -- An event-qualified GCD proves only the GCD is limiting this spell,
+        -- unless a cast just armed the tracker and has not yet observed a
+        -- non-GCD sample. Running deadlines are retained separately by Seed.
         if tracker.readyProof and tracker.readyProof[spellID] == true then return true end
-        return nil
+        if tracker.awaitCooldown then return nil end
+        return true
     end
     if info.start == 0 and duration == 0 then return true end
     if info.start and info.start > 0 and duration and duration > 0
@@ -580,6 +585,7 @@ function CT:Seed(tracker, cooldownEvent, cooldownOnly, chargeEvent, arming)
     if suppressedOverride then
         tracker.ready = false
         tracker.known = true
+        tracker.awaitCooldown = nil
         tracker.resolvedSpellIDs = spellIDs
         return true
     end
@@ -596,6 +602,7 @@ function CT:Seed(tracker, cooldownEvent, cooldownOnly, chargeEvent, arming)
         chPool = useChB and tracker._chPoolB or tracker._chPoolA
     end
     local now = GetTime()
+    local clearAwait = false
     for i = 1, #spellIDs do
         local spellID = spellIDs[i]
         local info, retainedCooldown, provenReady
@@ -636,11 +643,14 @@ function CT:Seed(tracker, cooldownEvent, cooldownOnly, chargeEvent, arming)
                 and tracker.readyAt and tracker.readyAt > 0
             -- A qualified GCD replaces the API tuple, not an independently
             -- observed ability deadline. Retain negative proof while the proven
-            -- deadline is still ahead, and recover readiness once it has elapsed.
+            -- deadline is still ahead and within the GCD, and recover readiness
+            -- once it has elapsed or a reset dropped the longer cooldown.
             if info.onGCD == true and info.enabled == true
                 and (not info.duration or info.duration <= MAX_TRACKED_DURATION + DURATION_EPSILON)
                 and hasProvenRunning then
-                if previous.start + previous.duration <= now then
+                local deadline = previous.start + previous.duration
+                local gcdEnd = info.start and info.duration and (info.start + info.duration)
+                if deadline <= now or (gcdEnd and deadline > gcdEnd + DURATION_EPSILON) then
                     provenReady = true
                 else
                     info = CopyCooldownEntry(cdEntry, previous)
@@ -669,7 +679,16 @@ function CT:Seed(tracker, cooldownEvent, cooldownOnly, chargeEvent, arming)
         else
             sample = SampleReady(tracker, info, spellID)
         end
-        readyProof[spellID] = sample
+        if sample ~= nil and info.onGCD ~= true then
+            clearAwait = true
+        end
+        if sample == nil and not arming and cooldownEvent ~= true and info.onGCD == nil
+            and info.enabled == true and info.active == true
+            and tracker.readyProof and tracker.readyProof[spellID] == true then
+            readyProof[spellID] = true -- keep the proof; published ready stays nil
+        else
+            readyProof[spellID] = sample
+        end
         if sample == nil then unknown = true end
         if sample == false then
             ready, chosen = false, info
@@ -678,6 +697,7 @@ function CT:Seed(tracker, cooldownEvent, cooldownOnly, chargeEvent, arming)
         end
     end
     if ready == true and unknown then ready = nil end
+    if clearAwait and ready ~= nil then tracker.awaitCooldown = nil end
     if nextChargeSamples then tracker.chargeSamples = nextChargeSamples end
     tracker.readyProof, tracker.resolvedSpellIDs = readyProof, spellIDs
     tracker.cooldownSamples = cooldownSamples
@@ -775,6 +795,15 @@ local function CooldownScope(tracker, spellID, baseSpellID, category, recovery)
     return false, false
 end
 
+local function TrackerHasSpellID(tracker, spellID)
+    local ids = tracker and tracker.spellIDs
+    if not ids then return false end
+    for i = 1, #ids do
+        if ids[i] == spellID then return true end
+    end
+    return false
+end
+
 local function CastMapsToTracker(set, castID, tracker)
     local list = set.castTrackers and set.castTrackers[castID]
     if list then
@@ -804,6 +833,9 @@ function CT:InvalidateEvent(set, event, arg1, arg2, arg3, ...)
             affected = tracker.mode == "charge-cap"
         elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
             affected = castID == nil or CastMapsToTracker(set, castID, tracker)
+        elseif event == "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" then
+            local base = SafeNumber(arg1)
+            affected = base == nil or TrackerHasSpellID(tracker, base)
         elseif event == "PLAYER_DEAD" or event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST"
             or event == "PLAYER_REGEN_ENABLED" or event == "TRAIT_CONFIG_UPDATED"
             or event == "PLAYER_TALENT_UPDATE" or event == "SPELLS_CHANGED" then
@@ -818,6 +850,7 @@ function CT:InvalidateEvent(set, event, arg1, arg2, arg3, ...)
                 tracker.currentCharges, tracker.maxCharges = nil, nil
                 tracker.chargeSamples, tracker.cooldownSamples = nil, nil
                 tracker.resolvedSpellIDs = nil
+                tracker.awaitCooldown = nil
             end
         end
     end
@@ -840,10 +873,26 @@ function CT:RefreshSet(set, channel, ...)
     self:Reschedule(set)
 end
 
+function CT:RefreshOverride(set, baseSpellID)
+    if not set then return false end
+    local base = SafeNumber(baseSpellID)
+    if not base or base <= 0 or base % 1 ~= 0 then return false end
+    local matched = false
+    for _, tracker in pairs(set.trackers) do
+        if TrackerHasSpellID(tracker, base) then
+            self:Seed(tracker)
+            matched = true
+        end
+    end
+    if matched then self:Reschedule(set) end
+    return matched
+end
+
 function CT:Arm(tracker)
     -- Cast/charge event order and instant refunds must both resolve from the
     -- current sample. Never decrement or substitute a reconstructed duration.
     if not tracker then return false end
+    tracker.awaitCooldown = true
     local result = self:Seed(tracker, false, false, false, true)
     self:Reschedule(tracker.set)
     return result
@@ -884,6 +933,16 @@ local MODULE_EVENTS = {
     "TRAIT_CONFIG_UPDATED",
     "PLAYER_TALENT_UPDATE",
     "SPELLS_CHANGED",
+}
+
+local function IsForeverClient()
+    local projectID = rawget(_G, "WOW_PROJECT_ID")
+    local camelotID = rawget(_G, "WOW_PROJECT_CAMELOT")
+    return projectID ~= nil and projectID == camelotID
+end
+
+local RETAIL_MODULE_EVENTS = {
+    "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED",
 }
 
 local RESOURCE_EVENTS = {
@@ -1084,6 +1143,14 @@ function NDA:RegisterRotationSpec(specKey, config)
     local events = CopyArray(MODULE_EVENTS)
     local seenEvents = {}
     for _, event in ipairs(events) do seenEvents[event] = true end
+    if not IsForeverClient() then
+        for _, retailEvent in ipairs(RETAIL_MODULE_EVENTS) do
+            if not seenEvents[retailEvent] then
+                events[#events + 1] = retailEvent
+                seenEvents[retailEvent] = true
+            end
+        end
+    end
     local hasLivingPetAlert = false
     local hasOOCOnlyAlert = false
     local hasResourceAlert = false
@@ -1231,6 +1298,8 @@ function NDA:RegisterRotationSpec(specKey, config)
             CT:RefreshSet(self.trackers, "charges")
         elseif event == "SPELL_UPDATE_COOLDOWN" then
             CT:RefreshSet(self.trackers, "cooldown", arg1, arg2, arg3, ...)
+        elseif event == "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" then
+            CT:RefreshOverride(self.trackers, arg1)
         elseif event == "PLAYER_REGEN_ENABLED" then
             self:RefreshAvailability()
             CT:SeedSet(self.trackers)
