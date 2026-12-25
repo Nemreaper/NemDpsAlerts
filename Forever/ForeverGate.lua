@@ -8,6 +8,8 @@ if projectID == nil or projectID ~= camelotID then return end
 
 local _, ns = ...
 ns = type(ns) == "table" and ns or {}
+local Safe = ns.Safe
+if type(Safe) ~= "table" then return end
 
 local Gate = {}
 ns.ForeverGate = Gate
@@ -52,44 +54,17 @@ Gate.CLASSES = {
                 dps = { [11650] = true, [11657] = true } },
 }
 
-local function IsSecret(value)
-    return issecretvalue ~= nil and issecretvalue(value) == true
-end
-
-local function Num(value)
-    if IsSecret(value) or type(value) ~= "number" then return nil end
-    return value
-end
-
--- ok=false means the read itself failed or produced a secret, which is not the same as absent.
-local function RawField(source, key)
-    if IsSecret(source) or type(source) ~= "table" then return false end
-    local ok, value = pcall(function() return source[key] end)
-    if not ok or IsSecret(value) then return false end
-    return true, value
-end
-
-local function Field(source, key)
-    local ok, value = RawField(source, key)
-    if not ok then return nil end
-    return value
-end
-
-local function Call(fn, ...)
-    if type(fn) ~= "function" then return false end
-    return pcall(fn, ...)
-end
-
-local function Bool(fn, ...)
-    local ok, value = Call(fn, ...)
-    if not ok or IsSecret(value) or type(value) ~= "boolean" then return nil end
-    return value
-end
+local IsAccessible = Safe.IsAccessible
+local Num = Safe.Number
+local RawField = Safe.RawField
+local Field = Safe.ReadField
+local Call = Safe.Call
+local Bool = Safe.ReadBoolean
 
 local function PlayerClass()
     local ok, _, classFile = Call(UnitClass, "player")
-    if not ok or IsSecret(classFile) or type(classFile) ~= "string" then return nil end
-    return classFile
+    if not ok then return nil end
+    return Safe.String(classFile)
 end
 Gate.PlayerClass = PlayerClass
 
@@ -155,7 +130,7 @@ end
 -- Points per tab. Primary source is the call the Camelot tree headers display; the fallback
 -- sums activeRank over the tree. Both run only once staged changes are proven absent.
 local function SpentFromCurrencyInfos(currencyInfos)
-    if IsSecret(currencyInfos) or type(currencyInfos) ~= "table" then return nil end
+    if not IsAccessible(currencyInfos) or type(currencyInfos) ~= "table" then return nil end
     local first
     for i = 1, #currencyInfos do
         local info = currencyInfos[i]
@@ -169,7 +144,7 @@ end
 function Gate.ReadTabPointsByCurrency(configID, classInfo)
     if not (C_Traits and C_Traits.GetGroupCurrencyInfo) then return nil, { reason = "no_GetGroupCurrencyInfo" } end
     local ok, infos = Call(C_Traits.GetGroupCurrencyInfo, configID, classInfo.order)
-    if not ok or IsSecret(infos) or type(infos) ~= "table" then return nil, { reason = "group_currency_unreadable" } end
+    if not ok or not IsAccessible(infos) or type(infos) ~= "table" then return nil, { reason = "group_currency_unreadable" } end
     local points = {}
     for i = 1, #infos do
         local groupID = Num(Field(infos[i], "traitNodeGroupID"))
@@ -188,7 +163,7 @@ function Gate.ReadTabPointsByNodes(configID, treeID, classInfo)
         return nil, { reason = "no_node_api" }
     end
     local ok, nodeIDs = Call(C_Traits.GetTreeNodes, treeID)
-    if not ok or IsSecret(nodeIDs) or type(nodeIDs) ~= "table" or #nodeIDs == 0 then
+    if not ok or not IsAccessible(nodeIDs) or type(nodeIDs) ~= "table" or #nodeIDs == 0 then
         return nil, { reason = "tree_nodes_unreadable" }
     end
     local points, unreadable, counted = {}, 0, 0
@@ -224,7 +199,7 @@ end
 local function ReadUnspent(configID, treeID)
     if not (C_Traits and C_Traits.GetTreeCurrencyInfo) then return nil end
     local ok, infos = Call(C_Traits.GetTreeCurrencyInfo, configID, treeID, true)
-    if not ok or IsSecret(infos) or type(infos) ~= "table" then return nil end
+    if not ok or not IsAccessible(infos) or type(infos) ~= "table" then return nil end
     for i = 1, #infos do
         if Num(Field(infos[i], "traitCurrencyID")) == TALENT_CURRENCY_ID or #infos == 1 then
             return Num(Field(infos[i], "quantity"))
@@ -340,8 +315,8 @@ function Gate.NodeTaken(nodeID, entryID)
     if not readable then return nil end
     if committed ~= nil then
         if type(committed) ~= "table" then return nil end
-        local okLen, count = pcall(function() return #committed end)
-        if not okLen or Num(count) == nil then return nil end
+        local count = Safe.Length(committed)
+        if count == nil then return nil end
         local sawUnreadable = false
         for i = 1, count do
             local id = Num(Field(committed, i))

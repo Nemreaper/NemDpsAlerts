@@ -5,6 +5,7 @@ ns.L = L
 
 local active, defaults, registry = {}, {}, {}
 local soundRegistry = {}
+local soundOverrideResolvers = {}
 local currentLocale = "enUS"
 
 local displayNames = {
@@ -42,7 +43,18 @@ function L:RegisterSounds(key, t)
     soundRegistry[key] = t
 end
 
+function L:AddSoundOverrideResolver(resolver)
+    if type(resolver) ~= "function" then return false end
+    soundOverrideResolvers[#soundOverrideResolvers + 1] = resolver
+    return true
+end
+
 function L:GetSoundOverride(name)
+    for i = #soundOverrideResolvers, 1, -1 do
+        local resolved = soundOverrideResolvers[i](self, name)
+        if resolved == false then return nil end
+        if resolved ~= nil then return resolved end
+    end
     local r = soundRegistry[currentLocale]
     return r and r[name] or nil
 end

@@ -175,7 +175,7 @@ L:RegisterLocale("ptBR", {
     ["At Cap (0)"] = "No limite (0)",
     ["Mute Already-Ready Spells on Pull"] = "Silenciar feitiços prontos no pull",
     ["Resource Cap Buffer"] = "Margem de limite de recurso",
-    ["Disable Alerts in Town"] = "Desativar alertas na cidade",
+    ["Disable in Town / Rest Areas"] = "Desativar em cidades / áreas de descanso",
     ["Mute Voice in Solo World"] = "Silenciar voz no mundo solo",
     ["APPLY WEAPON IMBUE"] = "APLICAR IMBUIÇÃO DE ARMA",
     ["APPLY WEAPON POISON"] = "APLICAR VENENO DE ARMA",

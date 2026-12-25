@@ -175,7 +175,7 @@ L:RegisterLocale("zhCN", {
     ["At Cap (0)"] = "上限 (0)",
     ["Mute Already-Ready Spells on Pull"] = "开怪时静音已就绪技能",
     ["Resource Cap Buffer"] = "资源上限缓冲",
-    ["Disable Alerts in Town"] = "在城镇中禁用提醒",
+    ["Disable in Town / Rest Areas"] = "在主城 / 休息区禁用",
     ["Mute Voice in Solo World"] = "单人野外静音语音",
     ["APPLY WEAPON IMBUE"] = "施加武器灌注",
     ["APPLY WEAPON POISON"] = "涂抹武器毒药",

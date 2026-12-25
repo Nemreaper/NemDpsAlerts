@@ -175,7 +175,7 @@ L:RegisterLocale("frFR", {
     ["At Cap (0)"] = "Au plafond (0)",
     ["Mute Already-Ready Spells on Pull"] = "Couper les sorts prêts au pull",
     ["Resource Cap Buffer"] = "Marge de plafond de ressource",
-    ["Disable Alerts in Town"] = "Désactiver les alertes en ville",
+    ["Disable in Town / Rest Areas"] = "Désactiver en ville / zone de repos",
     ["Mute Voice in Solo World"] = "Couper la voix en monde solo",
     ["APPLY WEAPON IMBUE"] = "APPLIQUER IMPRÉGNATION D'ARME",
     ["APPLY WEAPON POISON"] = "APPLIQUER POISON D'ARME",

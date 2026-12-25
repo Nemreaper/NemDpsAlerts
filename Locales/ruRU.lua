@@ -175,7 +175,7 @@ L:RegisterLocale("ruRU", {
     ["At Cap (0)"] = "На пределе (0)",
     ["Mute Already-Ready Spells on Pull"] = "Отключить звук готовых при пулле",
     ["Resource Cap Buffer"] = "Запас до предела ресурса",
-    ["Disable Alerts in Town"] = "Отключить оповещения в городе",
+    ["Disable in Town / Rest Areas"] = "Отключить в городах / зонах отдыха",
     ["Mute Voice in Solo World"] = "Без звука в одиночном мире",
     ["APPLY WEAPON IMBUE"] = "НАЛОЖИТЕ ЧАРЫ НА ОРУЖИЕ",
     ["APPLY WEAPON POISON"] = "НАНЕСИТЕ ЯД НА ОРУЖИЕ",

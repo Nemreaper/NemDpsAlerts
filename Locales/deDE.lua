@@ -175,7 +175,7 @@ L:RegisterLocale("deDE", {
     ["At Cap (0)"] = "Am Limit (0)",
     ["Mute Already-Ready Spells on Pull"] = "Bereite Zauber beim Pull stummschalten",
     ["Resource Cap Buffer"] = "Ressourcen-Limit-Puffer",
-    ["Disable Alerts in Town"] = "Alarme in der Stadt deaktivieren",
+    ["Disable in Town / Rest Areas"] = "In Städten / Ruhebereichen deaktivieren",
     ["Mute Voice in Solo World"] = "Stimme in Solo-Welt stummschalten",
     ["APPLY WEAPON IMBUE"] = "WAFFENVERZAUBERUNG ANWENDEN",
     ["APPLY WEAPON POISON"] = "WAFFENGIFT AUFTRAGEN",

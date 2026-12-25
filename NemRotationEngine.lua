@@ -3,41 +3,22 @@
 
 local _, ns = ...
 local NDA = ns.NDA
-if not NDA then return end
+local Safe = ns.Safe
+if not NDA or not Safe then return end
 
-local issecretvalue = issecretvalue or function() return false end
-local canaccessvalue = canaccessvalue or function() return true end
+local issecretvalue = Safe.IsSecret
+local IsAccessible = Safe.IsAccessible
+local SafeNumber = Safe.Number
+local SafeBoolean = Safe.Boolean
+local ReadField = Safe.ReadField
 local SAFE_POWER_TYPES = { [4] = true, [5] = true, [7] = true, [9] = true, [12] = true, [16] = true, [19] = true }
 local CAP_BUFFER_POWER_TYPES = { [4] = true, [7] = true, [9] = true, [12] = true, [19] = true }
-
-local function IsAccessible(value)
-    if issecretvalue(value) or value == nil then return false end
-    local ok, accessible = pcall(canaccessvalue, value)
-    return ok and not issecretvalue(accessible) and accessible == true
-end
 
 local function ActiveLogger()
     local logger = NDA.Diag
     if not logger or type(logger.Log) ~= "function" or type(logger.IsActive) ~= "function" then return nil end
     local ok, active = pcall(logger.IsActive, logger)
     return ok and active == true and logger or nil
-end
-
-local function SafeNumber(value)
-    if not IsAccessible(value) or type(value) ~= "number" then return nil end
-    if value ~= value or value == math.huge or value == -math.huge then return nil end
-    return value
-end
-
-local function IndexField(tbl, key)
-    return tbl[key]
-end
-
-local function ReadField(value, key)
-    if not IsAccessible(value) then return nil end
-    local ok, field = pcall(IndexField, value, key)
-    if not ok or not IsAccessible(field) then return nil end
-    return field
 end
 
 local function ReadDuration(value)
@@ -51,11 +32,6 @@ local function ReadDuration(value)
         if ok then return SafeNumber(duration) end
     end
     return nil
-end
-
-local function SafeBoolean(value)
-    if not IsAccessible(value) or type(value) ~= "boolean" then return nil end
-    return value
 end
 
 local function ReadSpellInfo(method, spellID)
@@ -935,10 +911,23 @@ local MODULE_EVENTS = {
     "SPELLS_CHANGED",
 }
 
-local function IsForeverClient()
-    local projectID = rawget(_G, "WOW_PROJECT_ID")
-    local camelotID = rawget(_G, "WOW_PROJECT_CAMELOT")
-    return projectID ~= nil and projectID == camelotID
+local customAlertTypes = {}
+
+function NDA:RegisterAlertType(typeName, spec)
+    assert(type(typeName) == "string" and typeName ~= "", "alert type name must be a non-empty string")
+    assert(type(spec) == "table" and type(spec.evaluate) == "function",
+        "alert type " .. typeName .. " requires an evaluate function")
+    assert(spec.validate == nil or type(spec.validate) == "function",
+        "alert type " .. typeName .. " validate must be a function")
+    assert(spec.events == nil or type(spec.events) == "table",
+        "alert type " .. typeName .. " events must be a table")
+    customAlertTypes[typeName] = {
+        evaluate = spec.evaluate,
+        oocOnly = spec.oocOnly == true,
+        events = spec.events,
+        validate = spec.validate,
+    }
+    return true
 end
 
 local RETAIL_MODULE_EVENTS = {
@@ -1024,10 +1013,14 @@ local function ValidateAlert(specKey, alert, seenKeys, seenRanks)
                 specKey .. "/" .. alert.key .. " invalid shared-charge cast phase")
         end
     end
+    local customType = customAlertTypes[alertType]
     assert(alertType == "cooldown" or alertType == "charge-cap" or alertType == "resource-cap"
         or alertType == "resource-threshold" or alertType == "usable"
-        or alertType == "override-active" or alertType == "weapon-enchant",
+        or alertType == "override-active" or customType ~= nil,
         specKey .. "/" .. alert.key .. " has invalid type")
+    if customType and customType.validate then
+        customType.validate(specKey, alert)
+    end
 
     if alertType == "cooldown" or alertType == "charge-cap" or alertType == "usable" or alertType == "override-active" then
         assert(alert.spellID or (alert.spellIDs and alert.spellIDs[1]), specKey .. "/" .. alert.key .. " has no spell ID")
@@ -1081,6 +1074,10 @@ function NDA:RegisterRotationSpec(specKey, config)
         specKey .. " has invalid CanPlayAlertSound hook")
     assert(config.OnAlertSoundPlayed == nil or type(config.OnAlertSoundPlayed) == "function",
         specKey .. " has invalid OnAlertSoundPlayed hook")
+    assert(config.postRefreshAvailability == nil or type(config.postRefreshAvailability) == "function",
+        specKey .. " has invalid postRefreshAvailability hook")
+    assert(config.filterActiveAlerts == nil or type(config.filterActiveAlerts) == "function",
+        specKey .. " has invalid filterActiveAlerts hook")
     local slashCommands = {}
     for command, handler in pairs(config.slashCommands or {}) do
         assert(type(command) == "string" and command ~= "" and type(handler) == "function",
@@ -1143,7 +1140,7 @@ function NDA:RegisterRotationSpec(specKey, config)
     local events = CopyArray(MODULE_EVENTS)
     local seenEvents = {}
     for _, event in ipairs(events) do seenEvents[event] = true end
-    if not IsForeverClient() then
+    if config.includeRetailEvents ~= false then
         for _, retailEvent in ipairs(RETAIL_MODULE_EVENTS) do
             if not seenEvents[retailEvent] then
                 events[#events + 1] = retailEvent
@@ -1155,9 +1152,24 @@ function NDA:RegisterRotationSpec(specKey, config)
     local hasOOCOnlyAlert = false
     local hasResourceAlert = false
     local hasRuneAlert = false
+    local alertByKey = {}
+    local exclusiveGroupByKey = {}
     for _, alert in ipairs(alerts) do
+        alertByKey[alert.key] = alert
+        if alert.exclusiveGroup then
+            exclusiveGroupByKey[alert.key] = alert.exclusiveGroup
+        end
+        local customType = customAlertTypes[alert.type]
         if alert.requireLivingPet == true then hasLivingPetAlert = true end
-        if alert.oocOnly == true or alert.type == "weapon-enchant" then hasOOCOnlyAlert = true end
+        if alert.oocOnly == true or (customType and customType.oocOnly == true) then hasOOCOnlyAlert = true end
+        if customType and customType.events then
+            for _, customEvent in ipairs(customType.events) do
+                if not seenEvents[customEvent] then
+                    events[#events + 1] = customEvent
+                    seenEvents[customEvent] = true
+                end
+            end
+        end
         if alert.type == "resource-cap" or alert.type == "resource-threshold" then
             hasResourceAlert = true
             if alert.powerType == 5 then hasRuneAlert = true end
@@ -1195,11 +1207,16 @@ function NDA:RegisterRotationSpec(specKey, config)
         end
     end
 
+    local postRefreshAvailability = config.postRefreshAvailability
+    local filterActiveAlerts = config.filterActiveAlerts
     local module = {
         class = config.class,
         specID = config.specID,
         specName = config.specName,
         alerts = alerts,
+        alertByKey = alertByKey,
+        exclusiveGroupByKey = exclusiveGroupByKey,
+        hasPetLane = config.hasPetLane == true,
         defaults = defaults,
         state = { active = false, availability = {} },
         events = events,
@@ -1227,6 +1244,9 @@ function NDA:RegisterRotationSpec(specKey, config)
             end
             self.state.availability[alert.key] = available
             CT:SetAvailable(self.trackers.trackers[alert.key], available)
+        end
+        if postRefreshAvailability then
+            postRefreshAvailability(self)
         end
     end
 
@@ -1276,11 +1296,7 @@ function NDA:RegisterRotationSpec(specKey, config)
                 return
             end
             local castTrackers = self.trackers.castTrackers
-            local ok, trackers = true, nil
-            if castTrackers then
-                ok, trackers = pcall(IndexField, castTrackers, arg3)
-            end
-            if not ok then return end
+            local trackers = castTrackers and ReadField(castTrackers, arg3) or nil
             if trackers then
                 for _, tracker in ipairs(trackers) do
                     CT:Arm(tracker, arg3)
@@ -1351,7 +1367,8 @@ function NDA:RegisterRotationSpec(specKey, config)
         local livingPet, livingPetRead = nil, false
         local groupWinners = nil
         for alertIndex, alert in ipairs(self.alerts) do
-            local isOOCOnly = alert.oocOnly == true or alert.type == "weapon-enchant"
+            local customType = customAlertTypes[alert.type]
+            local isOOCOnly = alert.oocOnly == true or (customType and customType.oocOnly == true)
             local phaseAllowed = (isOOCOnly and combat == false)
                 or (not isOOCOnly and (combat == true or db.combatOnly == false))
             if phaseAllowed and db[alert._enabledKey or (alert.key .. "Enabled")] ~= false and self.state.availability[alert.key] == true then
@@ -1390,9 +1407,8 @@ function NDA:RegisterRotationSpec(specKey, config)
                         show = UsableForAlert(alert)
                     elseif alert.type == "override-active" then
                         show = ReadOverrideActive(alert)
-                    elseif alert.type == "weapon-enchant" then
-                        local reader = NDA.Forever and NDA.Forever.ReadMissingWeaponEnchant
-                        show = type(reader) == "function" and reader(alert) or nil
+                    elseif customType then
+                        show = customType.evaluate(alert, db, self)
                     end
                     if show == nil then self.state.unknown[alert.key] = true end
                     if show == true then
@@ -1412,18 +1428,18 @@ function NDA:RegisterRotationSpec(specKey, config)
             end
         end
         if groupWinners then
-            local alertByKey = {}
-            for _, alert in ipairs(self.alerts) do
-                if alert.exclusiveGroup then alertByKey[alert.key] = alert.exclusiveGroup end
-            end
+            local groups = self.exclusiveGroupByKey
             local filtered = {}
             for _, key in ipairs(active) do
-                local group = alertByKey[key]
+                local group = groups and groups[key]
                 if not group or (groupWinners[group] and groupWinners[group].key == key) then
                     filtered[#filtered + 1] = key
                 end
             end
             active = filtered
+        end
+        if filterActiveAlerts then
+            active = filterActiveAlerts(self, db, active)
         end
         CT:Reschedule(self.trackers)
         return active
@@ -1431,55 +1447,4 @@ function NDA:RegisterRotationSpec(specKey, config)
 
     assert(self:RegisterSpec(specKey, module), specKey .. " failed registration")
     return true
-end
-
-function NDA:MigrateProfile(profile)
-    if type(profile) ~= "table" then return end
-    -- Align only untouched old default anchors (v<4 y=180, v<5 y=140). Custom
-    -- positions and later deliberate moves survive because migration runs once.
-    local ver = profile.ver or 0
-    if (profile.x or 0) == 0
-        and (profile.point or "CENTER") == "CENTER"
-        and (profile.relativePoint or "CENTER") == "CENTER"
-        and (profile.relativeTo or "UIParent") == "UIParent" then
-        if (ver < 4 and profile.y == 180) or (ver < 5 and profile.y == 140) then
-            profile.y = self.CORE_DEFAULTS.y
-        end
-    end
-    profile.alertColors = type(profile.alertColors) == "table" and profile.alertColors or {}
-    profile.alertOffsets = type(profile.alertOffsets) == "table" and profile.alertOffsets or {}
-    local suffixes = { "Enabled", "SoundEnabled", "SoundName", "AlertText", "TimerShown" }
-    local migratedLegacyKeys = {}
-    for _, module in ipairs(self.specList) do
-        for _, alert in ipairs(module.alerts) do
-            local legacyKey = alert.legacyKey
-            if legacyKey then
-                migratedLegacyKeys[legacyKey] = true
-                for _, suffix in ipairs(suffixes) do
-                    local oldKey, newKey = legacyKey .. suffix, alert.key .. suffix
-                    if profile[newKey] == nil and profile[oldKey] ~= nil then
-                        profile[newKey] = profile[oldKey]
-                    end
-                end
-                if profile.alertColors[alert.key] == nil and profile.alertColors[legacyKey] ~= nil then
-                    profile.alertColors[alert.key] = CopyTable(profile.alertColors[legacyKey])
-                end
-                if profile.alertOffsets[alert.key] == nil and profile.alertOffsets[legacyKey] ~= nil then
-                    profile.alertOffsets[alert.key] = profile.alertOffsets[legacyKey]
-                end
-            end
-            local soundKey = alert.key .. "SoundName"
-            if type(profile[soundKey]) == "string" and self.NormalizeSoundName then
-                profile[soundKey] = self.NormalizeSoundName(profile[soundKey])
-            end
-        end
-    end
-    -- Legacy keys can fan out to multiple specs, so remove them only after every
-    -- namespaced destination has had a chance to inherit the old value.
-    for legacyKey in pairs(migratedLegacyKeys) do
-        for _, suffix in ipairs(suffixes) do profile[legacyKey .. suffix] = nil end
-        profile.alertColors[legacyKey] = nil
-        profile.alertOffsets[legacyKey] = nil
-    end
-    profile.ver = self.CORE_DEFAULTS.ver
 end

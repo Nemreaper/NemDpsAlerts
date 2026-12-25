@@ -2,6 +2,18 @@
 
 ---
 
+## v12.1.20 — December 25, 2026
+
+### Core Architecture & Combat Safety
+
+- **Modularized core subsystems and centralized secret-value guards.** Split options, profiles, and voice scheduling into dedicated modules (`NemDPSOptions.lua`, `NemDPSProfiles.lua`, `NemDPSVoice.lua`) and routed combat reads through secrecy-first `NemSafeValues.lua` helpers.
+- **Cleaner WoW Forever integration and precomputed lookups.** Replaced runtime Forever monkey-patches with explicit extension hooks and precomputed spec lookup tables.
+
+### Diagnostics & Localization
+
+- **Upgraded shared `/nemdiag` diagnostics to v4 rev 4.** Synced shared `NemDiagnostics.lua` across the Nem suite and retired the redundant DPS-only diagnostics overlay.
+- **Aligned rest-area options copy across all 11 locales.** Standardized the Disable in Town / rest-area label wording across English and all 10 translated locales.
+
 ## v12.1.19 — December 24, 2026
 
 ### Rotation Tracking & Combat Reliability
@@ -13,7 +25,7 @@
 
 ### Combat Performance
 
-- **Coalesced cooldown evaluations and cached row rendering.** Batched `SPELL_UPDATE_COOLDOWN` bursts into a single per-frame evaluation, cached alert row text and colors to skip redundant font-string updates, and restricted `debugprofilestop` timing overhead to verbose `/nemd` diagnostic sessions.
+- **Coalesced cooldown evaluations and cached row rendering.** Batched `SPELL_UPDATE_COOLDOWN` bursts into a single per-frame evaluation, cached alert row text and colors to skip redundant font-string updates, and restricted `debugprofilestop` timing overhead to verbose shared `/nemdiag` diagnostic sessions.
 
 ## v12.1.18 — December 23, 2026
 
@@ -25,7 +37,7 @@
 
 ### Diagnostics, AddOn List & Visual Polish
 
-- **Hardened `/nemd` diagnostics for Patch 12.1 secret values.** Added `canaccessvalue` guards on log format templates and stringified values, and safely coerced non-string/non-number log arguments in Lua 5.1.
+- **Hardened shared `/nemdiag` diagnostics for Patch 12.1 secret values.** Added `canaccessvalue` guards on log format templates and stringified values, and safely coerced non-string/non-number log arguments in Lua 5.1 (shared diagnostics uses `/nemdiag`, `/nem`, and snapshot shortcut `/nemd`; DPS options use `/nda`).
 - **Combat AddOn category and V4A icon refresh.** Added `## Category-enUS: Combat` to both Retail and WoW Forever `.toc` files for clean AddOn-list grouping, updated `Media/logo.tga` to the V4A recolored icon, and synced the `NemFramework` fallback media path.
 
 ## v12.1.17 — December 22, 2026
@@ -67,7 +79,7 @@
 
 - **Full Latin & Cyrillic uppercase support.** Alert text uppercasing now properly handles accented Latin and Cyrillic UTF-8 characters across localized clients.
 - **Updated Audio priority legend.** Clarified the Audio tab priority wording across all 11 supported languages to reflect shared cue pacing and priority ordering.
-- **Hardened diagnostics.** Added Patch 12.1 secret-value guards, WoW Forever two-part character name support, and upgrade migration guards across `/nemd` and DPS diagnostics.
+- **Hardened shared `/nemdiag` diagnostics.** Added Patch 12.1 secret-value guards, WoW Forever two-part character name support, and upgrade migration guards across shared NemDiagnostics (snapshot shortcut `/nemd`; DPS options use `/nda`).
 
 ## v12.1.14 — December 14, 2026
 
@@ -107,7 +119,7 @@
 
 ### Diagnostics & Tooling
 
-- **Diagnostic snapshot readiness field.** Replaced the stale `armed` field in `/nemd` snapshots with the tracker's live `ready` state.
+- **Diagnostic snapshot readiness field.** Replaced the stale `armed` field in shared `/nemdiag` (`/nemd`) diagnostic snapshots with the tracker's live `ready` state.
 
 ## v12.1.11 — December 5, 2026
 

@@ -175,7 +175,7 @@ L:RegisterLocale("itIT", {
     ["At Cap (0)"] = "Al limite (0)",
     ["Mute Already-Ready Spells on Pull"] = "Silenzia incantesimi pronti al pull",
     ["Resource Cap Buffer"] = "Margine limite risorse",
-    ["Disable Alerts in Town"] = "Disattiva avvisi in città",
+    ["Disable in Town / Rest Areas"] = "Disattiva in città / zone di riposo",
     ["Mute Voice in Solo World"] = "Silenzia voce nel mondo in solo",
     ["APPLY WEAPON IMBUE"] = "APPLICA INCANTAMENTO ARMA",
     ["APPLY WEAPON POISON"] = "APPLICA VELENO ARMA",

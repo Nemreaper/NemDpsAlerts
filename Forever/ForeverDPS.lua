@@ -3,8 +3,10 @@ local projectID, camelotID = rawget(_G, "WOW_PROJECT_ID"), rawget(_G, "WOW_PROJE
 if type(NDA) ~= "table" or projectID == nil or projectID ~= camelotID then return end
 
 local _, ns = ...
+local Safe = type(ns) == "table" and ns.Safe
+local L = type(ns) == "table" and ns.L or setmetatable({}, { __index = function(_, k) return k end })
 local Gate = NDA.ForeverGate or (type(ns) == "table" and ns.ForeverGate)
-if type(Gate) ~= "table" then return end
+if type(Gate) ~= "table" or type(Safe) ~= "table" then return end
 
 local Forever = { classes = {}, modules = {}, selected = nil }
 NDA.Forever = Forever
@@ -42,16 +44,13 @@ local ALERT_FIELDS = {
 local FORMS = { cat = true }
 local SAVED_SUFFIXES = { "Enabled", "SoundEnabled", "SoundName", "AlertText", "TimerShown" }
 
-local function IsSecret(value)
-    return issecretvalue ~= nil and issecretvalue(value) == true
-end
-
-local function ReadNumber(fn, ...)
-    if type(fn) ~= "function" then return nil end
-    local ok, value = pcall(fn, ...)
-    if not ok or IsSecret(value) or type(value) ~= "number" then return nil end
-    return value
-end
+local IsSecret = Safe.IsSecret
+local IsAccessible = Safe.IsAccessible
+local SafeNumber = Safe.Number
+local SafeBoolean = Safe.Boolean
+local ReadField = Safe.ReadField
+local RawField = Safe.RawField
+local ReadNumber = Safe.ReadNumber
 
 local function Logger()
     local logger = NDA.Diag
@@ -74,63 +73,62 @@ local ITEM_CLASS_WEAPON = 2
 
 local function ReadSlotEnchant(slot)
     local paperDoll = rawget(_G, "C_PaperDollInfo")
-    if type(paperDoll) ~= "table" then return nil end
-    local okFn, getInfo = pcall(function() return paperDoll.GetTemporaryEnchantmentInfo end)
-    if not okFn or type(getInfo) ~= "function" then return nil end
+    local getInfo = ReadField(paperDoll, "GetTemporaryEnchantmentInfo")
+    if type(getInfo) ~= "function" then return nil end
     local ok, info = pcall(getInfo, slot)
     if not ok or IsSecret(info) then return nil end
     if info == nil then return false end
-    if type(info) ~= "table" then return nil end
-    local okHasExp, hasExp = pcall(function() return info.hasExpirationTime end)
-    if not okHasExp or IsSecret(hasExp) then return nil end
+    if not IsAccessible(info) or type(info) ~= "table" then return nil end
+    local okHasExp, hasExp = RawField(info, "hasExpirationTime")
+    if not okHasExp then return nil end
     if hasExp == true then
-        local okRem, rem = pcall(function() return info.remainingTimeMs end)
-        if not okRem or IsSecret(rem) or type(rem) ~= "number" or rem ~= rem then return nil end
+        local rem = SafeNumber(ReadField(info, "remainingTimeMs"))
+        if rem == nil then return nil end
         return rem > 0
     end
     if hasExp == false then
-        local okId, enchId = pcall(function() return info.enchantID end)
-        if not okId or IsSecret(enchId) or type(enchId) ~= "number" or enchId ~= enchId then return nil end
+        local enchId = SafeNumber(ReadField(info, "enchantID"))
+        if enchId == nil then return nil end
         return enchId > 0
     end
     -- Missing or non-boolean hasExpirationTime: read explicit remainingTimeMs if present,
     -- otherwise return nil (UNKNOWN) instead of assuming an enchant is active.
-    local okRem, rem = pcall(function() return info.remainingTimeMs end)
-    if okRem and not IsSecret(rem) and type(rem) == "number" and rem == rem then
-        return rem > 0
-    end
+    local rem = SafeNumber(ReadField(info, "remainingTimeMs"))
+    if rem ~= nil then return rem > 0 end
     return nil
 end
 
 local function IsWeaponItem(itemID)
     local itemApi = rawget(_G, "C_Item")
-    if type(itemApi) ~= "table" then return nil end
-    local okFn, getInstant = pcall(function() return itemApi.GetItemInfoInstant end)
-    if not okFn or type(getInstant) ~= "function" then return nil end
+    local getInstant = ReadField(itemApi, "GetItemInfoInstant")
+    if type(getInstant) ~= "function" then return nil end
     local ok, _, _, _, _, _, classID = pcall(getInstant, itemID)
-    if not ok or IsSecret(classID) or type(classID) ~= "number" then return nil end
+    if not ok then return nil end
+    classID = SafeNumber(classID)
+    if classID == nil then return nil end
     return classID == ITEM_CLASS_WEAPON
 end
 
 local function HasEquippedSlotItem(slot)
     if slot == 17 then
         local paperDoll = rawget(_G, "C_PaperDollInfo")
-        if type(paperDoll) == "table" then
-            local okFn, offhandHasWeapon = pcall(function() return paperDoll.OffhandHasWeapon end)
-            if okFn and type(offhandHasWeapon) == "function" then
-                local ok, hasWeapon = pcall(offhandHasWeapon)
-                if not ok or IsSecret(hasWeapon) or type(hasWeapon) ~= "boolean" then return nil end
-                return hasWeapon
-            end
+        local offhandHasWeapon = ReadField(paperDoll, "OffhandHasWeapon")
+        if type(offhandHasWeapon) == "function" then
+            local ok, hasWeapon = pcall(offhandHasWeapon)
+            if not ok then return nil end
+            return SafeBoolean(hasWeapon)
         end
     end
     local getItem = rawget(_G, "GetInventoryItemID")
     if type(getItem) ~= "function" then return slot == 16 end
     local ok, itemID = pcall(getItem, "player", slot)
     if not ok or IsSecret(itemID) then return nil end
-    if type(itemID) ~= "number" or itemID <= 0 then return false end
+    if itemID == nil then return false end
+    if not IsAccessible(itemID) then return nil end
+    local idNum = SafeNumber(itemID)
+    if idNum == nil or idNum <= 0 then return false end
     if slot == 17 then
-        local isWeapon = IsWeaponItem(itemID)
+        local isWeapon = IsWeaponItem(idNum)
         if isWeapon ~= nil then return isWeapon end
     end
     return true
@@ -151,6 +149,14 @@ function Forever.ReadMissingWeaponEnchant(alert)
     end
     if sawUnknown then return nil end
     return false
+end
+
+if type(NDA.RegisterAlertType) == "function" then
+    NDA:RegisterAlertType("weapon-enchant", {
+        oocOnly = true,
+        evaluate = Forever.ReadMissingWeaponEnchant,
+        events = { "WEAPON_ENCHANT_CHANGED", "UNIT_INVENTORY_CHANGED" },
+    })
 end
 local catForm, catRead = nil, false
 
@@ -354,37 +360,25 @@ local function ApplyRequirements(module)
     end
 end
 
-local function WrapModule(module, plan)
-    local refresh = module.RefreshAvailability
-    module.RefreshAvailability = function(self, ...)
-        refresh(self, ...)
-        ApplyRequirements(self)
-    end
-    if not plan.hasCombo then return end
-    local comboKeys = {}
-    for _, alert in ipairs(module.alerts) do
-        if alert.comboTarget then comboKeys[alert.key] = true end
-    end
-    local evaluate = module.Evaluate
-    module.Evaluate = function(self, db, ...)
-        local active = evaluate(self, db, ...)
-        if type(active) ~= "table" then return active end
-        local kept, combo, comboRead = {}, nil, false
-        for _, key in ipairs(active) do
-            if comboKeys[key] then
-                if not comboRead then combo, comboRead = Forever.ComboAtCap(db and db.resourceCapBuffer), true end
-                if combo == true then
-                    kept[#kept + 1] = key
-                elseif combo == nil then
-                    self.state.unknown = self.state.unknown or {}
-                    self.state.unknown[key] = true
-                end
-            else
+local function FilterComboAlerts(self, db, active)
+    if type(active) ~= "table" then return active end
+    local kept, combo, comboRead = {}, nil, false
+    local alertByKey = self.alertByKey
+    for _, key in ipairs(active) do
+        local alert = alertByKey and alertByKey[key]
+        if alert and alert.comboTarget then
+            if not comboRead then combo, comboRead = Forever.ComboAtCap(db and db.resourceCapBuffer), true end
+            if combo == true then
                 kept[#kept + 1] = key
+            elseif combo == nil then
+                self.state.unknown = self.state.unknown or {}
+                self.state.unknown[key] = true
             end
+        else
+            kept[#kept + 1] = key
         end
-        return kept
     end
+    return kept
 end
 
 local function SelectEntryFromTabs(class, top)
@@ -431,10 +425,9 @@ Forever.specRead = { source = "not_read" }
 local fallbackLogged = false
 
 local function ReadRawForeverSpecID()
-    if type(C_SpecializationInfo) ~= "table" then return nil end
-    local okGet, getIndex = pcall(function() return C_SpecializationInfo.GetSpecialization end)
-    local okInfo, getInfo = pcall(function() return C_SpecializationInfo.GetSpecializationInfo end)
-    if not okGet or type(getIndex) ~= "function" or not okInfo or type(getInfo) ~= "function" then return nil end
+    local getIndex = ReadField(C_SpecializationInfo, "GetSpecialization")
+    local getInfo = ReadField(C_SpecializationInfo, "GetSpecializationInfo")
+    if type(getIndex) ~= "function" or type(getInfo) ~= "function" then return nil end
     local index = ReadNumber(getIndex)
     if index == nil or index <= 0 then return nil end
     local specID = ReadNumber(getInfo, index, false, false)
@@ -481,7 +474,36 @@ function Forever.ResolveSpecID()
     end
     return resolved
 end
-NDA.GetSpecID = Forever.ResolveSpecID
+if type(NDA.SetSpecResolver) == "function" then
+    NDA:SetSpecResolver(Forever.ResolveSpecID, { refreshOnEnable = true })
+end
+
+if type(NDA.SetUnsupportedGateReasonProvider) == "function" then
+    NDA:SetUnsupportedGateReasonProvider(function()
+        local gateState = Gate.state or {}
+        local reason = gateState.reason
+        if reason == "below_talent_level" then
+            return L["Commit talent points starting at level 10 to enable DPS alerts."],
+                L["No DPS Talent Tree Active"]
+        elseif reason == "no_points_spent" then
+            return L["Spend talent points in a DPS talent tree to enable alerts."],
+                L["No DPS Talent Tree Active"]
+        elseif reason == "tie_mixed" then
+            return L["Talent points are tied between a DPS tree and a non-DPS tree. Commit an extra point in a DPS tree to enable alerts."],
+                L["DPS Spec Tie Detected"]
+        elseif reason == "staged_changes" then
+            return L["Apply or cancel pending talent changes to refresh DPS alerts."],
+                L["Pending Talent Changes"]
+        elseif reason == "main_tree_not_dps" or reason == "tie_no_dps" then
+            return L["Your primary talent tree is not a DPS specialization."],
+                L["Spec Not Supported"]
+        elseif Gate.IsDps and Gate.IsDps() == true then
+            return L["Your current talent build has no Forever DPS alerts configured."],
+                L["Spec Not Supported"]
+        end
+        return nil
+    end)
+end
 
 local function RefreshActiveModule()
     local entry = Forever.selected
@@ -532,6 +554,10 @@ function Forever.RegisterClass(def)
         local cfg = {
             class = class, specID = mod.specID, specName = mod.name, soundPrefix = def.soundPrefix,
             alerts = mod.alerts, extraEvents = #events > 0 and events or nil,
+            includeRetailEvents = false,
+            hasPetLane = (class == "HUNTER" or class == "WARLOCK"),
+            postRefreshAvailability = ApplyRequirements,
+            filterActiveAlerts = plan.hasCombo and FilterComboAlerts or nil,
         }
         local ok, result = pcall(NDA.RegisterRotationSpec, NDA, mod.key, cfg)
         if NDA.specs[mod.key] then registered[#registered + 1] = mod.key end
@@ -541,7 +567,6 @@ function Forever.RegisterClass(def)
         end
         local module = NDA.specs[mod.key]
         NDA.specIDMap[mod.specID] = nil
-        WrapModule(module, plan)
         local entry = { key = mod.key, class = class, module = module, mainTabs = CopyList(mod.mainTabs),
                         hasForm = plan.hasForm, hasCombo = plan.hasCombo }
         info.modules[#info.modules + 1] = entry
@@ -629,15 +654,8 @@ function Forever.DebugLines()
     return lines
 end
 
-local runDebug = NDA.RunDebug
-function NDA:RunDebug(...)
-    if runDebug then runDebug(self, ...) end
-    local ok, lines = pcall(Forever.DebugLines)
-    if not ok then
-        NDA.Msg("forever debug failed: " .. tostring(lines))
-        return
-    end
-    for _, line in ipairs(lines) do NDA.Msg(line) end
+if type(NDA.RegisterDebugSection) == "function" then
+    NDA:RegisterDebugSection("forever", Forever.DebugLines)
 end
 
 local diagnostics = rawget(_G, "NemDiagnostics")

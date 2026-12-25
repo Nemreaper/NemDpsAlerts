@@ -175,7 +175,7 @@ L:RegisterLocale("esMX", {
     ["At Cap (0)"] = "Al límite (0)",
     ["Mute Already-Ready Spells on Pull"] = "Silenciar hechizos listos al iniciar",
     ["Resource Cap Buffer"] = "Margen de límite de recurso",
-    ["Disable Alerts in Town"] = "Desactivar alertas en ciudad",
+    ["Disable in Town / Rest Areas"] = "Desactivar en ciudades / descanso",
     ["Mute Voice in Solo World"] = "Silenciar voz en mundo en solitario",
     ["APPLY WEAPON IMBUE"] = "APLICAR IMBUICIÓN DE ARMA",
     ["APPLY WEAPON POISON"] = "APLICAR VENENO DE ARMA",

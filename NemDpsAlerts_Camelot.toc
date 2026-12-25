@@ -6,7 +6,7 @@
 ## Category-enUS: Combat
 ## IconTexture: Interface\AddOns\NemDpsAlerts\Media\logo
 ## Author: Nemreaper
-## Version: 12.1.19
+## Version: 12.1.20
 ## SavedVariables: NemDPSAlertsSV, NemDiagnosticsDB
 ## X-License: MIT
 
@@ -31,10 +31,13 @@ Locales\zhTW.lua
 
 NemFramework.lua
 NemDiagnostics.lua
-NemDPSDiagnostics.lua
 NemVoiceDurations.lua
 
+NemSafeValues.lua
 NemDPSAlerts.lua
+NemDPSProfiles.lua
+NemDPSVoice.lua
+NemDPSOptions.lua
 NemRotationEngine.lua
 
 Forever\ForeverGate.lua

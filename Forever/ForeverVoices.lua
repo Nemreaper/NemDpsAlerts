@@ -352,17 +352,16 @@ if type(durations) == "table" then
     end
 end
 
--- L:RegisterSounds replaces a locale's whole table, so the Forever rows are answered here.
+-- L:RegisterSounds replaces a locale's whole table, so Forever registers an explicit resolver.
 local L = ns.L
-local original = type(L) == "table" and rawget(L, "GetSoundOverride") or nil
-if type(original) == "function" then
-    function L:GetSoundOverride(name)
+if type(L) == "table" and type(L.AddSoundOverrideResolver) == "function" then
+    L:AddSoundOverrideResolver(function(self, name)
         local stem = CUES[name]
-        if stem == nil then return original(self, name) end
+        if stem == nil then return nil end
         local locale = self:GetLocale()
-        if locale == "enUS" or DURATIONS[locale] == nil then return nil end
+        if locale == "enUS" or DURATIONS[locale] == nil then return false end
         return MEDIA .. locale .. "\\" .. FileName(stem, locale)
-    end
+    end)
 end
 
 NDA.ForeverVoices = { cues = CUES, durations = DURATIONS, media = MEDIA }
