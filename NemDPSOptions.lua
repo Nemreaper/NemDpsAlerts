@@ -1337,7 +1337,9 @@ function NDA:BuildOptionsPanel()
             editBox:SetPoint("LEFT", txtLbl, "RIGHT", 6, 0)
             editBox:SetPoint("RIGHT", line2, "RIGHT", 0, 0)
 
-            local baseDefault = Decorate(GetAlertString(alertDef, "text"))
+            local function DefaultAlertText()
+                return Decorate(GetAlertString(alertDef, "text"))
+            end
             local function SyncResetButton()
                 local saved = NDA.db and NDA.db[alertKey .. "AlertText"]
                 local hasCustom = (saved ~= nil and saved ~= "")
@@ -1356,7 +1358,7 @@ function NDA:BuildOptionsPanel()
                 local curCol = GetAlertColor()
                 colorBar:SetColorTexture(curCol.r, curCol.g, curCol.b, 1)
                 editBox:SetTextColorOverride(curCol.r, curCol.g, curCol.b)
-                editBox:SetText((saved and saved ~= "") and saved or baseDefault)
+                editBox:SetText((saved and saved ~= "") and saved or DefaultAlertText())
                 editBox:SetCursorPosition(0)
                 SyncResetButton()
             end
@@ -1378,7 +1380,8 @@ function NDA:BuildOptionsPanel()
             editBox:SetScript("OnEditFocusLost", function(box)
                 if not NDA.db then return end
                 local value = box:GetText()
-                NDA.db[alertKey .. "AlertText"] = value ~= "" and value ~= baseDefault and value or nil
+                local defaultText = DefaultAlertText()
+                NDA.db[alertKey .. "AlertText"] = value ~= "" and value ~= defaultText and value or nil
                 RefreshText()
                 NDA:EvaluateCurrentSpec()
                 UpdatePreview()
@@ -1390,6 +1393,7 @@ function NDA:BuildOptionsPanel()
                 card           = card,
                 line2          = line2,
                 alert          = alertDef,
+                labelFS        = lbl,
                 editBox        = editBox,
                 offsetBox      = offsetBox,
                 resetBtn       = resetBtn,
@@ -1397,6 +1401,7 @@ function NDA:BuildOptionsPanel()
                 untalentedPill = untalentedPill,
                 paintPreview   = PaintRowPreview,
                 refresh        = function()
+                    lbl:SetText(GetAlertString(alertDef, "label"))
                     enSwitch:Refresh()
                     swatch:Refresh()
                     RefreshOffset()

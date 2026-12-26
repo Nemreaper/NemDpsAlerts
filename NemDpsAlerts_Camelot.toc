@@ -4,9 +4,9 @@
 ## Title: Nem: DPS Alerts
 ## Notes: High-visibility rotational alerts, short cooldown readiness, safe resource caps, and voice cues for all 27 DPS specializations. Type /nda to open options.
 ## Category-enUS: Combat
-## IconTexture: Interface\AddOns\NemDpsAlerts\Media\logo
+## IconTexture: Interface\AddOns\NemDpsAlerts\Media\addon-icon
 ## Author: Nemreaper
-## Version: 12.1.21
+## Version: 12.1.22
 ## SavedVariables: NemDPSAlertsSV, NemDiagnosticsDB
 ## X-License: MIT
 

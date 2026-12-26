@@ -2,6 +2,17 @@
 
 ---
 
+## v12.1.22 — December 26, 2026
+
+### AddOn List & Options UI
+
+- **New miniature hex-only AddOn List icon.** Added `Media/addon-icon.tga` and pointed both Retail and WoW Forever `.toc` `## IconTexture:` headers to it while keeping existing logo assets intact.
+- **Fixed stale alert card labels after async spell load.** Options-panel alert cards no longer keep stale English fallback labels or default text after `SPELL_DATA_LOAD_RESULT` resolves localized spell names.
+
+### Test Coverage
+
+- **Added Patch 12.2 Hunter & Rogue readiness tests.** Added Lua 5.1 fail-closed behavioral readiness tests covering `Aimed Shot`, `Secret Technique`, `Roll the Bones`, and `Blade Flurry`.
+
 ## v12.1.21 — December 25, 2026
 
 ### Combat Performance & Diagnostics
