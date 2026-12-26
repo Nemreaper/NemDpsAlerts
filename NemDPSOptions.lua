@@ -179,6 +179,14 @@ function NDA:BuildOptionsPanel()
             end
         end
         local yVal = db.y or CORE_DEFAULTS.y
+        local hasFocus = type(focusLabel) == "string" and focusLabel ~= ""
+        local summaryText = hasFocus
+            and string.format("%s · %dpx · %s · %s",
+                db.fontName or NDA.DEFAULT_FONT_NAME,
+                db.fontSize or 25, OutlineText(), FlashStyleText())
+            or string.format("%s · %s · %dpx · %s · %s",
+                L["Live HUD"], db.fontName or NDA.DEFAULT_FONT_NAME,
+                db.fontSize or 25, OutlineText(), FlashStyleText())
         preview:Update({
             fontPath   = ResolveFontPath(db.fontName),
             fontSize   = db.fontSize or 25,
@@ -188,9 +196,7 @@ function NDA:BuildOptionsPanel()
             unlocked   = NDA.frameUnlocked and true or false,
             focusLabel = focusLabel,
             focusedRow = focusedKey,
-            summary    = string.format("%s · %s · %dpx · %s · %s",
-                L["Live HUD"], db.fontName or NDA.DEFAULT_FONT_NAME,
-                db.fontSize or 25, OutlineText(), FlashStyleText()),
+            summary    = summaryText,
             anchorText = string.format("%s (%d, %s%d)",
                 db.point or "CENTER", db.x or 0, yVal >= 0 and "+" or "", yVal),
             lines      = previewLines,

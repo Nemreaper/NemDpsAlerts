@@ -6,6 +6,17 @@ local NDA = ns.NDA
 local Safe = ns.Safe
 if not NDA or not Safe then return end
 
+-- Localize pure Lua/table hot globals. WoW state APIs (UnitAffectingCombat,
+-- UnitIsDeadOrGhost, UnitPower, UnitPowerMax, GetTime, etc.) stay dynamic so
+-- test seams patching _G continue to work; global reads allocate zero bytes.
+local pairs, ipairs, pcall, type, tostring, assert, rawget = pairs, ipairs, pcall, type, tostring, assert, rawget
+local math_max, math_abs = math.max, math.abs
+local string_format, string_upper = string.format, string.upper
+local wipe = wipe or function(t)
+    for k in pairs(t) do t[k] = nil end
+    return t
+end
+
 local issecretvalue = Safe.IsSecret
 local IsAccessible = Safe.IsAccessible
 local SafeNumber = Safe.Number
@@ -104,10 +115,7 @@ local obsFamily = {}
 local obsSuppressed = {}
 local obsIds = {}
 
-local function WipeTable(t)
-    for k in pairs(t) do t[k] = nil end
-    return t
-end
+local WipeTable = wipe
 
 -- Availability and read identity are different claims. A distinct knownSpellIDs
 -- prerequisite still gates the alert; it is never substituted as a cooldown ID.
@@ -966,13 +974,13 @@ local function SpellDumpCommand(module)
             local marker = ""
             if base == nil or observed == nil then
                 marker = " UNKNOWN"
-            elseif math.abs(observed - base) > 0.1 then
+            elseif math_abs(observed - base) > 0.1 then
                 marker = " MISMATCH"
             end
-            Msg(string.format("%s spell=%s base=%s observed=%s%s%s",
+            Msg(string_format("%s spell=%s base=%s observed=%s%s%s",
                 tostring(alert.key), tostring(alert.spellID or "-"),
-                base and string.format("%.1f", base) or "?",
-                observed and string.format("%.1f", observed) or "?",
+                base and string_format("%.1f", base) or "?",
+                observed and string_format("%.1f", observed) or "?",
                 "", marker))
         end
     end
@@ -1100,7 +1108,7 @@ function NDA:RegisterRotationSpec(specKey, config)
         alert.key = specKey .. "__" .. source.key
         alert.label = source.label or source.cue or source.key
         if not source.text then
-            local upper = self._UpperUTF8 or string.upper
+            local upper = self._UpperUTF8 or string_upper
             if source.type == "resource-cap" then
                 alert.text = upper(alert.label .. " CAPPED")
             elseif source.type == "resource-threshold" or source.type == "usable" then
@@ -1225,6 +1233,11 @@ function NDA:RegisterRotationSpec(specKey, config)
         slashCommands = slashCommands,
         CanPlayAlertSound = config.CanPlayAlertSound,
         OnAlertSoundPlayed = config.OnAlertSoundPlayed,
+        _activeScratch = {},
+        _unknownScratch = {},
+        _groupWinnersScratch = {},
+        _groupWinnerPool = {},
+        _filteredScratch = {},
     }
     module.trackers = CT:CreateSet(alerts)
 
@@ -1252,7 +1265,7 @@ function NDA:RegisterRotationSpec(specKey, config)
 
     function module:RefreshWorldState()
         if not self.state.active then return end
-        self.state.unknown = {}
+        self.state.unknown = wipe(self._unknownScratch)
         if NDA.RetryPendingSpellNames then NDA:RetryPendingSpellNames(self.alerts, true) end
         self:RefreshAvailability()
         if ReadPlayerDead() == false then
@@ -1266,7 +1279,7 @@ function NDA:RegisterRotationSpec(specKey, config)
 
     function module:OnActivate()
         self.state.active = true
-        self.state.unknown = {}
+        self.state.unknown = wipe(self._unknownScratch)
         if NDA.RetryPendingSpellNames then NDA:RetryPendingSpellNames(self.alerts, true) end
         self:RefreshAvailability()
         if ReadPlayerDead() == false then
@@ -1331,13 +1344,16 @@ function NDA:RegisterRotationSpec(specKey, config)
     end
 
     function module:Evaluate(db)
-        local active = {}
+        local active = wipe(self._activeScratch)
         if not self.state.active or not db then return active end
-        self.state.unknown = {}
+        local unknown = wipe(self._unknownScratch)
+        self.state.unknown = unknown
+        local moduleAlerts = self.alerts
+        local alertCount = #moduleAlerts
         local combatOK, combat = pcall(UnitAffectingCombat, "player")
         if not combatOK or SafeBoolean(combat) == nil then
             CT:DeactivateSet(self.trackers)
-            for _, alert in ipairs(self.alerts) do self.state.unknown[alert.key] = true end
+            for i = 1, alertCount do unknown[moduleAlerts[i].key] = true end
             return active
         end
         if combat ~= true and db.combatOnly ~= false and not self.hasOOCOnlyAlert then return active end
@@ -1345,7 +1361,7 @@ function NDA:RegisterRotationSpec(specKey, config)
         if dead ~= false then
             CT:DeactivateSet(self.trackers)
             if dead == nil then
-                for _, alert in ipairs(self.alerts) do self.state.unknown[alert.key] = true end
+                for i = 1, alertCount do unknown[moduleAlerts[i].key] = true end
             end
             return active
         end
@@ -1358,7 +1374,7 @@ function NDA:RegisterRotationSpec(specKey, config)
         end
         if suppressed ~= false then
             if suppressed == nil then
-                for _, alert in ipairs(self.alerts) do self.state.unknown[alert.key] = true end
+                for i = 1, alertCount do unknown[moduleAlerts[i].key] = true end
             end
             return active
         end
@@ -1366,12 +1382,18 @@ function NDA:RegisterRotationSpec(specKey, config)
 
         local livingPet, livingPetRead = nil, false
         local groupWinners = nil
-        for alertIndex, alert in ipairs(self.alerts) do
+        local groupWinnerPool = self._groupWinnerPool
+        local availability = self.state.availability
+        local trackers = self.trackers.trackers
+        for alertIndex = 1, alertCount do
+            local alert = moduleAlerts[alertIndex]
             local customType = customAlertTypes[alert.type]
             local isOOCOnly = alert.oocOnly == true or (customType and customType.oocOnly == true)
             local phaseAllowed = (isOOCOnly and combat == false)
                 or (not isOOCOnly and (combat == true or db.combatOnly == false))
-            if phaseAllowed and db[alert._enabledKey or (alert.key .. "Enabled")] ~= false and self.state.availability[alert.key] == true then
+            local key = alert.key
+            local enabledKey = alert._enabledKey or (key .. "Enabled")
+            if phaseAllowed and db[enabledKey] ~= false and availability[key] == true then
                 local show = false
                 if alert.requireLivingPet == true then
                     if not livingPetRead then
@@ -1379,12 +1401,12 @@ function NDA:RegisterRotationSpec(specKey, config)
                         livingPetRead = true
                     end
                     if livingPet == nil then
-                        self.state.unknown[alert.key] = true
+                        unknown[key] = true
                     end
                 end
                 if alert.requireLivingPet ~= true or livingPet == true then
                     if alert.type == "cooldown" or alert.type == "charge-cap" then
-                        show = CT:IsReady(self.trackers.trackers[alert.key])
+                        show = CT:IsReady(trackers[key])
                         if show and alert.usable then
                             show = UsableForAlert(alert)
                         end
@@ -1392,7 +1414,7 @@ function NDA:RegisterRotationSpec(specKey, config)
                         local current, maximum = ReadPlayerPower(alert.powerType)
                         if current ~= nil and maximum ~= nil then
                             local buffer = (CAP_BUFFER_POWER_TYPES[alert.powerType] and db.resourceCapBuffer == 1) and 1 or 0
-                            show = current >= math.max(1, maximum - buffer)
+                            show = current >= math_max(1, maximum - buffer)
                         else
                             show = nil
                         end
@@ -1400,7 +1422,7 @@ function NDA:RegisterRotationSpec(specKey, config)
                         local current, maximum = ReadPlayerPower(alert.powerType)
                         local threshold = alert.threshold
                         if alert.belowMax and maximum ~= nil then
-                            threshold = math.max(1, maximum - alert.belowMax)
+                            threshold = math_max(1, maximum - alert.belowMax)
                         end
                         if current ~= nil and threshold ~= nil then show = current >= threshold else show = nil end
                     elseif alert.type == "usable" then
@@ -1410,27 +1432,41 @@ function NDA:RegisterRotationSpec(specKey, config)
                     elseif customType then
                         show = customType.evaluate(alert, db, self)
                     end
-                    if show == nil then self.state.unknown[alert.key] = true end
+                    if show == nil then unknown[key] = true end
                     if show == true then
-                        active[#active + 1] = alert.key
-                        if alert.exclusiveGroup then
-                            groupWinners = groupWinners or {}
-                            local winner = groupWinners[alert.exclusiveGroup]
+                        active[#active + 1] = key
+                        local group = alert.exclusiveGroup
+                        if group then
+                            if not groupWinners then
+                                groupWinners = wipe(self._groupWinnersScratch)
+                            end
+                            local winner = groupWinners[group]
                             local rank = alert.rank or (1000 + alertIndex)
-                            if not winner or rank < winner.rank then
-                                groupWinners[alert.exclusiveGroup] = { key = alert.key, rank = rank }
+                            if not winner then
+                                winner = groupWinnerPool[group]
+                                if not winner then
+                                    winner = {}
+                                    groupWinnerPool[group] = winner
+                                end
+                                winner.key = key
+                                winner.rank = rank
+                                groupWinners[group] = winner
+                            elseif rank < winner.rank then
+                                winner.key = key
+                                winner.rank = rank
                             end
                         end
                     end
                 end
-            elseif phaseAllowed and db[alert._enabledKey or (alert.key .. "Enabled")] ~= false and self.state.availability[alert.key] == nil then
-                self.state.unknown[alert.key] = true
+            elseif phaseAllowed and db[enabledKey] ~= false and availability[key] == nil then
+                unknown[key] = true
             end
         end
         if groupWinners then
             local groups = self.exclusiveGroupByKey
-            local filtered = {}
-            for _, key in ipairs(active) do
+            local filtered = wipe(self._filteredScratch)
+            for i = 1, #active do
+                local key = active[i]
                 local group = groups and groups[key]
                 if not group or (groupWinners[group] and groupWinners[group].key == key) then
                     filtered[#filtered + 1] = key

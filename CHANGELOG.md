@@ -2,6 +2,17 @@
 
 ---
 
+## v12.1.21 — December 25, 2026
+
+### Combat Performance & Diagnostics
+
+- **Eliminated combat hot-path Lua GC allocations.** Localized hot globals and removed per-evaluation allocations across the rotation engine and alert loop (`468.75 KB` down to `0.00 KB` per 1,000 iterations).
+- **Pooled shared `/nemdiag` log formatting and ring-buffer slots.** Reused `NemDiagnostics` scratch arrays and ring-buffer entries to remove diagnostic allocation churn.
+
+### Options UI & Preview
+
+- **Cleaner Live HUD Preview header.** Moved the `NemFramework` Live HUD Preview alert-name pill into the top header strip and trimmed the redundant `Live HUD · ` prefix from the preview summary when focused.
+
 ## v12.1.20 — December 25, 2026
 
 ### Core Architecture & Combat Safety

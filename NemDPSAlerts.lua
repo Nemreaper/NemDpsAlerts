@@ -14,7 +14,7 @@ _G.NemDPSAlerts = NemDPSAlerts
 local NDA = NemDPSAlerts
 ns.NDA = NDA
 
-NDA.VERSION = "v12.1.20"
+NDA.VERSION = "v12.1.21"
 NDA.ADDON_NAME = ADDON_NAME
 
 local NDA_ROOT = "Interface\\AddOns\\" .. tostring(ADDON_NAME or "NemDPSAlerts") .. "\\"
@@ -268,21 +268,51 @@ end
 -- the localized spell name when it is readable; otherwise the authored English
 -- fallback keeps the alert usable without treating missing data as gameplay state.
 local function GetAlertString(alert, field)
-    if alert.spellName and alert[field]:find("%s", 1, true) then
-        local value = alert.spellLookupFailed and L:GetDefaultString(alert[field]) or L[alert[field]]
+    local template = alert[field]
+    if alert.spellName and template:find("%s", 1, true) then
+        local locale = L:GetLocale()
+        local failed = alert.spellLookupFailed == true
+        local value = failed and L:GetDefaultString(template) or L[template]
         local name = alert.spellName
-        if field == "label" and (alert.spellLookupFailed or L:GetLocale() == "enUS") then
+        local needsUpper = false
+        if field == "label" and (failed or locale == "enUS") then
             name = alert.spellFallback
         end
-        if field == "text" and (alert.spellLookupFailed or L:GetLocale() == "enUS")
+        if field == "text" and (failed or locale == "enUS")
            and alert.textSpellFallback then
             name = alert.textSpellFallback
         elseif field == "text" then
-            name = NDA._UpperUTF8(name)
+            needsUpper = true
+        end
+        if field == "text" then
+            if alert._cachedTextFmt == value
+                and alert._cachedTextRawName == name
+                and alert._cachedTextUpper == needsUpper
+                and alert._cachedTextValue ~= nil then
+                return alert._cachedTextValue
+            end
+            local resolved = needsUpper and NDA._UpperUTF8(name) or name
+            local formatted = string.format(value, resolved)
+            alert._cachedTextFmt = value
+            alert._cachedTextRawName = name
+            alert._cachedTextUpper = needsUpper
+            alert._cachedTextValue = formatted
+            return formatted
+        elseif field == "label" then
+            if alert._cachedLabelFmt == value
+                and alert._cachedLabelRawName == name
+                and alert._cachedLabelValue ~= nil then
+                return alert._cachedLabelValue
+            end
+            local formatted = string.format(value, name)
+            alert._cachedLabelFmt = value
+            alert._cachedLabelRawName = name
+            alert._cachedLabelValue = formatted
+            return formatted
         end
         return string.format(value, name)
     end
-    return L[alert[field]]
+    return L[template]
 end
 NDA.GetAlertString = GetAlertString
 
@@ -843,10 +873,28 @@ end
 
 local evaluationPending = false
 local evaluationGeneration = 0
+local evaluationModule = nil
+local evaluationCallback = nil
+local evaluationCallbackGen = -1
+
+local function GetEvaluationCallback(generation)
+    if evaluationCallback and evaluationCallbackGen == generation then
+        return evaluationCallback
+    end
+    evaluationCallbackGen = generation
+    evaluationCallback = function()
+        if generation ~= evaluationGeneration or NDA.activeModule ~= evaluationModule then return end
+        evaluationPending = false
+        evaluationModule = nil
+        NDA:EvaluateCurrentSpec()
+    end
+    return evaluationCallback
+end
 
 function NDA:CancelEvaluate()
     evaluationGeneration = evaluationGeneration + 1
     evaluationPending = false
+    evaluationModule = nil
 end
 
 function NDA:ScheduleEvaluate(delay)
@@ -854,12 +902,8 @@ function NDA:ScheduleEvaluate(delay)
     local module = self.activeModule
     if not module or (module.state and not module.state.active) then return end
     evaluationPending = true
-    local generation = evaluationGeneration
-    C_Timer.After(delay or 0, function()
-        if generation ~= evaluationGeneration or NDA.activeModule ~= module then return end
-        evaluationPending = false
-        NDA:EvaluateCurrentSpec()
-    end)
+    evaluationModule = module
+    C_Timer.After(delay or 0, GetEvaluationCallback(evaluationGeneration))
 end
 
 function NDA:EvaluateCurrentSpec(cooldownEvent)
@@ -908,6 +952,11 @@ end
 -------------------------------------------------------------------------------
 -- Display Frame & Scaled Text Banner Engine
 -------------------------------------------------------------------------------
+local IMMEDIATE_DISSOLVE = { immediate = true }
+local EMPTY_OPTS = {}
+local WHITE_COLOR = { r = 1, g = 1, b = 1 }
+local EMPTY_TIERS = {}
+
 local displayFrame = nil
 local breathGroup = nil
 local alertRows = {}
@@ -915,6 +964,8 @@ local moverFrame = nil
 local singleAlertDisplayKey = nil
 local alertWasActive = {}
 local cachedPresentation
+local cachedPresentationPool = {}
+local presentationSerial = 0
 local suspendedUntil, suspendedTimer
 local presentationGeneration = 0
 local lastBreathGroup, lastBreathStyle, lastBreathEnabled, lastBreathMask
@@ -922,7 +973,14 @@ NDA._displayScratch = {
     activeSet = {},
     observedSet = {},
     activeTiers = {},
+    soundCandidates = {},
+    soundCandidatePool = {},
 }
+
+local function ClearCachedPresentation()
+    presentationSerial = presentationSerial + 1
+    cachedPresentation = nil
+end
 
 -- E1: Suppress pull-start audio cascades for ordinary cooldown spells already
 -- provably ready before combat from event-maintained state. Visual banners stay
@@ -1175,9 +1233,14 @@ function NDA:ApplyDisplaySettings()
         row:SetPoint("CENTER", displayFrame, "CENTER", 0, yOff)
 
         -- Apply color
-        local col = (db.alertColors and db.alertColors[key]) or row.defaultColor or { r = 1, g = 1, b = 1 }
+        local col = (db.alertColors and db.alertColors[key]) or row.defaultColor or WHITE_COLOR
         row.text:SetTextColor(col.r or 1, col.g or 1, col.b or 1, 1)
         row._lastText = nil
+        row._lastCustomText = nil
+        row._lastBaseText = nil
+        row._lastChargeSuffix = nil
+        row._lastChargeCur = nil
+        row._lastChargeMax = nil
         row._lastR, row._lastG, row._lastB = nil, nil, nil
 
         -- Update breathing tier attachment
@@ -1285,7 +1348,7 @@ function NDA:GetOrCreateAlertRow(alertDef)
     local row = CreateFrame("Frame", nil, parentFrame)
     row:SetSize(400, 30)
     row.alertDef = alertDef
-    row.defaultColor = alertDef.defaultColor or { r = 1, g = 1, b = 1 }
+    row.defaultColor = alertDef.defaultColor or WHITE_COLOR
     row:SetPoint("CENTER", displayFrame, "CENTER", 0, ResolveAlertY(alertDef) * scale)
     if breathGroup then breathGroup:AttachRow(row, tier) end
 
@@ -1314,35 +1377,36 @@ end
 
 ns.Decorate = Decorate
 
-local function FormatChargeCapSuffix(db, mod, alert)
-    if not db or db.showChargeCapCount == false then return nil end
-    if not alert or alert.type ~= "charge-cap" then return nil end
+local function ReadChargeCapCounts(db, mod, alert)
+    if not db or db.showChargeCapCount == false then return false, nil, nil end
+    if not alert or alert.type ~= "charge-cap" then return false, nil, nil end
     local tracker = mod and mod.trackers and mod.trackers.trackers and mod.trackers.trackers[alert.key]
-    if not tracker or tracker.mode ~= "charge-cap" then return nil end
+    if not tracker or tracker.mode ~= "charge-cap" then return false, nil, nil end
     local maximum = tracker.maxCharges
-    if type(maximum) ~= "number" or maximum <= 1 or maximum % 1 ~= 0 then return nil end
+    if type(maximum) ~= "number" or maximum <= 1 or maximum % 1 ~= 0 then return false, nil, nil end
     local current = tracker.currentCharges
     if type(current) == "number" and current >= 0 and current % 1 == 0 then
-        return string.format("(%d/%d)", current, maximum)
+        return true, current, maximum
     end
-    return "(MAX)"
+    return true, -1, maximum
 end
 
 function NDA:IsPresentationCurrent(presentation, mod, db, moduleState)
-    return cachedPresentation == presentation and self.db == db and self.activeModule == mod
+    return cachedPresentation ~= nil and presentationSerial == presentation
+        and self.db == db and self.activeModule == mod
         and mod.state == moduleState and db.enabled and not self.testMode and not self.runtimeDead
 end
 
 function NDA:ClearActiveAlerts()
     if self.CancelAudioWake then self:CancelAudioWake() end
     CancelSuspendedOwner()
-    cachedPresentation = nil
+    ClearCachedPresentation()
     for _, row in pairs(alertRows) do
         row.alertActive = false
-        UI.DissolveFrame(row, { immediate = true })
+        UI.DissolveFrame(row, IMMEDIATE_DISSOLVE)
         row:Hide()
     end
-    SyncBreathingPlayback(self.db or CORE_DEFAULTS, {}, true)
+    SyncBreathingPlayback(self.db or CORE_DEFAULTS, EMPTY_TIERS, true)
     wipe(alertWasActive)
     singleAlertDisplayKey = nil
 end
@@ -1366,7 +1430,8 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
     wipe(activeSet)
     wipe(observedSet)
     if activeAlerts then
-        for _, k in ipairs(activeAlerts) do
+        for i = 1, #activeAlerts do
+            local k = activeAlerts[i]
             if type(k) == "table" and k.key then
                 activeSet[k.key] = true
             elseif type(k) == "string" then
@@ -1377,17 +1442,30 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
 
     local db = self.db
     -- Plain event-maintained evidence only; expiry callbacks do not Evaluate.
-    -- Invariant: module:Evaluate allocates fresh `active` and `state.unknown`
-    -- tables each run, and nothing mutates either table post-call; holding
-    -- direct references avoids per-update CopyTable garbage while keeping a
-    -- fresh outer table for the staleness identity check after PlayAlertSound.
-    cachedPresentation = { module = mod, db = db, active = activeAlerts, unknown = unknown }
-    local presentation, moduleState = cachedPresentation, mod.state
+    -- Invariant: module:Evaluate reuses its per-module `_activeScratch` and
+    -- `_unknownScratch` tables and nothing mutates them between Evaluate and
+    -- ReplayPresentation (OnEvent invalidates cachedPresentation before the next
+    -- Evaluate). Pooling cachedPresentationPool avoids per-update table garbage
+    -- while monotonic `presentationSerial` preserves the exact staleness check
+    -- across re-entrant UpdateAlertDisplay / ClearActiveAlerts / OnEvent calls
+    -- during DispatchAlertVoices, leaving `presentationGeneration` untouched.
+    presentationSerial = presentationSerial + 1
+    cachedPresentationPool.module = mod
+    cachedPresentationPool.db = db
+    cachedPresentationPool.active = activeAlerts
+    cachedPresentationPool.unknown = unknown
+    cachedPresentation = cachedPresentationPool
+    local presentation, moduleState = presentationSerial, mod.state
+    local alerts = mod.alerts
+    local alertCount = #alerts
     for key in pairs(activeSet) do observedSet[key] = true end
     if db.singleAlertMode then
         local incumbent = singleAlertDisplayKey
+        local incumbentAlert = incumbent and mod.alertByKey and mod.alertByKey[incumbent]
+        local incumbentEnabledKey = incumbentAlert and incumbentAlert._enabledKey
+            or (incumbent and (incumbent .. "Enabled"))
         local reserved = incumbent and not activeSet[incumbent] and unknown and unknown[incumbent]
-            and db[incumbent .. "Enabled"] ~= false
+            and db[incumbentEnabledKey] ~= false
         if reserved then
             if not suspendedUntil then
                 suspendedUntil = GetTime() + 2.0
@@ -1404,9 +1482,10 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
         end
         local selected, selectedRank
         local held
-        for index, alert in ipairs(mod.alerts) do
+        for index = 1, alertCount do
+            local alert = alerts[index]
             local key = alert.key
-            if activeSet[key] and db[key .. "Enabled"] ~= false then
+            if activeSet[key] and db[alert._enabledKey or (key .. "Enabled")] ~= false then
                 local rank = alert.rank or (1000 + index)
                 if not selectedRank or rank < selectedRank then
                     selected, selectedRank = alert, rank
@@ -1429,10 +1508,14 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
         singleAlertDisplayKey = nil
     end
 
-    local soundCandidates = nil
+    local soundCandidates = scratch.soundCandidates
+    local soundCandidatePool = scratch.soundCandidatePool
+    local soundCandidateCount = 0
+    if #soundCandidates > 0 then wipe(soundCandidates) end
     local activeTiers = scratch.activeTiers
     wipe(activeTiers)
-    for alertIndex, alert in ipairs(mod.alerts) do
+    for alertIndex = 1, alertCount do
+        local alert = alerts[alertIndex]
         local key = alert.key
         local isEnabled = (db[alert._enabledKey or (key .. "Enabled")] ~= false)
         local isActive = activeSet[key] and isEnabled
@@ -1447,29 +1530,64 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
             end
 
             if not alertWasActive[key] and (self.HasEnabledAlertSound and self.HasEnabledAlertSound(db, alert)) then
-                soundCandidates = soundCandidates or {}
-                soundCandidates[#soundCandidates + 1] = {
-                    alert = alert,
-                    priority = tier,
-                    rank = db.singleAlertMode and not self.testMode and alert.rank or nil,
-                    order = alertIndex,
-                }
+                soundCandidateCount = soundCandidateCount + 1
+                local candidate = soundCandidatePool[soundCandidateCount]
+                if not candidate then
+                    candidate = {}
+                    soundCandidatePool[soundCandidateCount] = candidate
+                end
+                candidate.alert = alert
+                candidate.priority = tier
+                candidate.rank = db.singleAlertMode and not self.testMode and alert.rank or nil
+                candidate.order = alertIndex
+                soundCandidates[soundCandidateCount] = candidate
             end
             local customText = db[alert._alertTextKey or (key .. "AlertText")]
-            local displayText
             if customText and customText ~= "" then
-                displayText = customText
+                if row._lastCustomText ~= customText or row._lastBaseText ~= nil then
+                    row._lastCustomText = customText
+                    row._lastBaseText = nil
+                    row._lastChargeSuffix = nil
+                    row._lastChargeCur = nil
+                    row._lastChargeMax = nil
+                    if row._lastText ~= customText then
+                        row.text:SetText(customText)
+                        row._lastText = customText
+                    end
+                end
             else
                 local baseText = GetAlertString(alert, "text")
-                local suffix = (not self.testMode) and FormatChargeCapSuffix(db, mod, alert) or nil
-                displayText = Decorate(suffix and (baseText .. " " .. suffix) or baseText)
-            end
-            if row._lastText ~= displayText then
-                row.text:SetText(displayText)
-                row._lastText = displayText
+                local hasCharge, chargeCur, chargeMax = false, nil, nil
+                if not self.testMode then
+                    hasCharge, chargeCur, chargeMax = ReadChargeCapCounts(db, mod, alert)
+                end
+                if row._lastCustomText ~= nil
+                    or row._lastBaseText ~= baseText
+                    or row._lastChargeSuffix ~= hasCharge
+                    or row._lastChargeCur ~= chargeCur
+                    or row._lastChargeMax ~= chargeMax then
+                    row._lastCustomText = nil
+                    row._lastBaseText = baseText
+                    row._lastChargeSuffix = hasCharge
+                    row._lastChargeCur = chargeCur
+                    row._lastChargeMax = chargeMax
+                    local displayText
+                    if hasCharge then
+                        local suffix = (chargeCur and chargeCur >= 0)
+                            and string.format("(%d/%d)", chargeCur, chargeMax)
+                            or "(MAX)"
+                        displayText = Decorate(baseText .. " " .. suffix)
+                    else
+                        displayText = Decorate(baseText)
+                    end
+                    if row._lastText ~= displayText then
+                        row.text:SetText(displayText)
+                        row._lastText = displayText
+                    end
+                end
             end
 
-            local col = (db.alertColors and db.alertColors[key]) or alert.defaultColor or { r = 1, g = 1, b = 1 }
+            local col = (db.alertColors and db.alertColors[key]) or alert.defaultColor or WHITE_COLOR
             local r, g, b = col.r or 1, col.g or 1, col.b or 1
             if row._lastR ~= r or row._lastG ~= g or row._lastB ~= b then
                 row.text:SetTextColor(r, g, b, 1)
@@ -1477,16 +1595,16 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
             end
 
             if not row:IsShown() or UI.IsFrameDissolving(row) then
-                UI.RiseFrame(row)
+                UI.RiseFrame(row, EMPTY_OPTS)
             end
         else
             row.alertActive = false
             local isUnknown = (unknown and unknown[key] == true)
             if row:IsShown() then
                 if isUnknown then
-                    UI.DissolveFrame(row, { immediate = true })
+                    UI.DissolveFrame(row, IMMEDIATE_DISSOLVE)
                 elseif not UI.IsFrameDissolving(row) then
-                    UI.DissolveFrame(row)
+                    UI.DissolveFrame(row, EMPTY_OPTS)
                 end
             end
         end
@@ -1497,8 +1615,7 @@ function NDA:UpdateAlertDisplay(activeAlerts, unknown)
         if not observedSet[key] and not (unknown and unknown[key]) then alertWasActive[key] = nil end
     end
 
-
-    if soundCandidates and #soundCandidates > 0 and not self.testMode and self.DispatchAlertVoices then
+    if soundCandidateCount > 0 and not self.testMode and self.DispatchAlertVoices then
         self:DispatchAlertVoices(soundCandidates, presentation, mod, db, moduleState, alertWasActive)
     end
 end
@@ -2229,7 +2346,7 @@ local function OnEvent(_, event, arg1, ...)
 
     if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
         if NDA.CancelAudioWake then NDA:CancelAudioWake() end
-        cachedPresentation = nil
+        ClearCachedPresentation()
         NDA.inPetBattle = false
         NDA:RegisterAddonCompartment()
         specRefreshGeneration = specRefreshGeneration + 1
@@ -2274,7 +2391,7 @@ local function OnEvent(_, event, arg1, ...)
 
     -- A due audio wake cannot outrun the coalesced gameplay evaluation.
     if NDA.CancelAudioWake then NDA:CancelAudioWake() end
-    cachedPresentation = nil
+    ClearCachedPresentation()
     if event == "PLAYER_DEAD" then
         NDA.runtimeDead = true
         NDA.runtimeLifePending = false
